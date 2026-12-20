@@ -1,0 +1,765 @@
+# SPDX-License-Identifier: MIT
+# Mesa 26.3.2 patch: defer PowerVR DRM VMA unmap and BO release behind a
+# fenced retire sequence tracked across render/compute/transfer submits.
+# Prevents GPU MMU page faults when BOs/VMAs are torn down while still in flight.
+# Optional diagnostics: PVR_DEFER_STATS=1.
+
+diff --git a/src/imagination/vulkan/winsys/powervr/pvr_drm.c b/src/imagination/vulkan/winsys/powervr/pvr_drm.c
+index c45a538..879d075 100644
+--- a/src/imagination/vulkan/winsys/powervr/pvr_drm.c
++++ b/src/imagination/vulkan/winsys/powervr/pvr_drm.c
+@@ -22,8 +22,11 @@
+  */
+ 
+ #include <assert.h>
++#include <errno.h>
+ #include <stdbool.h>
+ #include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
+ #include <vulkan/vulkan.h>
+ #include <xf86drm.h>
+ 
+@@ -83,17 +86,31 @@ static void pvr_drm_winsys_destroy(struct pvr_winsys *ws)
+       .handle = drm_ws->vm_context,
+    };
+ 
++   pvr_drm_winsys_drain_deferred_unmaps(drm_ws, true);
++
+    pvr_winsys_helper_free_static_memory(drm_ws->general_vma,
+                                         drm_ws->pds_vma,
+                                         drm_ws->usc_vma);
+ 
++   pvr_drm_winsys_drain_deferred_unmaps(drm_ws, true);
++
++   if (drm_ws->defer_stats_enabled)
++      pvr_drm_winsys_defer_stats_print(drm_ws, "destroy", true);
++
+    pvr_drm_finish_heaps(drm_ws);
+ 
++   if (drm_ws->unmap_timeline_syncobj) {
++      drmSyncobjDestroy(ws->render_fd, drm_ws->unmap_timeline_syncobj);
++      drm_ws->unmap_timeline_syncobj = 0;
++   }
++
+    pvr_ioctl(ws->render_fd,
+              DRM_IOCTL_PVR_DESTROY_VM_CONTEXT,
+              &destroy_vm_context_args,
+              VK_ERROR_UNKNOWN);
+ 
++   simple_mtx_destroy(&drm_ws->unmap_mtx);
++   simple_mtx_destroy(&drm_ws->submit_mtx);
+    util_sparse_array_finish(&drm_ws->bo_map);
+    u_rwlock_destroy(&drm_ws->dmabuf_bo_lock);
+ 
+@@ -417,6 +434,8 @@ static const struct pvr_winsys_ops drm_winsys_ops = {
+    .transfer_ctx_destroy = pvr_drm_winsys_transfer_ctx_destroy,
+    .transfer_submit = pvr_drm_winsys_transfer_submit,
+    .null_job_submit = pvr_drm_winsys_null_job_submit,
++   .get_submit_seq = pvr_drm_winsys_get_submit_seq,
++   .get_done_seq = pvr_drm_winsys_get_done_seq,
+ };
+ 
+ struct pvr_static_data_area_description {
+@@ -717,6 +736,21 @@ VkResult pvr_drm_winsys_create(const int render_fd,
+                           sizeof(struct pvr_drm_winsys_bo),
+                           512);
+ 
++   simple_mtx_init(&drm_ws->submit_mtx, mtx_plain);
++   simple_mtx_init(&drm_ws->unmap_mtx, mtx_plain);
++   list_inithead(&drm_ws->deferred_unmaps);
++   {
++      const char *stats_env = getenv("PVR_DEFER_STATS");
++      const char *extra_env = getenv("PVR_DEFER_EXTRA");
++      drm_ws->defer_stats_enabled = stats_env && stats_env[0] == '1';
++      drm_ws->defer_extra_seq = extra_env && extra_env[0] == '1';
++   }
++
++   if (drmSyncobjCreate(render_fd, 0, &drm_ws->unmap_timeline_syncobj) < 0) {
++      mesa_logw("Failed to create unmap timeline syncobj: %s", strerror(errno));
++      drm_ws->unmap_timeline_syncobj = 0;
++   }
++
+    result = pvr_drm_get_gpu_info(drm_ws, &gpu_info);
+    if (result != VK_SUCCESS)
+       goto err_util_sparse_array_finish_bo_map;
+@@ -775,6 +809,10 @@ err_pvr_destroy_vm_context:
+              VK_ERROR_UNKNOWN);
+ 
+ err_util_sparse_array_finish_bo_map:
++   if (drm_ws->unmap_timeline_syncobj)
++      drmSyncobjDestroy(render_fd, drm_ws->unmap_timeline_syncobj);
++   simple_mtx_destroy(&drm_ws->unmap_mtx);
++   simple_mtx_destroy(&drm_ws->submit_mtx);
+    util_sparse_array_finish(&drm_ws->bo_map);
+    u_rwlock_destroy(&drm_ws->dmabuf_bo_lock);
+ 
+diff --git a/src/imagination/vulkan/winsys/powervr/pvr_drm.h b/src/imagination/vulkan/winsys/powervr/pvr_drm.h
+index c8b1aa0..e15ec2f 100644
+--- a/src/imagination/vulkan/winsys/powervr/pvr_drm.h
++++ b/src/imagination/vulkan/winsys/powervr/pvr_drm.h
+@@ -29,8 +29,10 @@
+ #include <vulkan/vulkan.h>
+ 
+ #include "pvr_winsys.h"
++#include "util/list.h"
+ #include "util/macros.h"
+ #include "util/rwlock.h"
++#include "util/simple_mtx.h"
+ #include "util/sparse_array.h"
+ 
+ struct pvr_drm_winsys_heap {
+@@ -83,6 +85,29 @@ struct pvr_drm_winsys {
+    struct pvr_winsys_vma *general_vma;
+ 
+    uint32_t vm_context;
++
++   /* Serializes timeline sequence allocation + DRM_IOCTL_PVR_SUBMIT_JOBS so
++    * points are added to unmap_timeline_syncobj in strictly increasing order.
++    */
++   simple_mtx_t submit_mtx;
++   uint32_t unmap_timeline_syncobj;
++   uint64_t submit_seq;
++
++   /* Protects deferred_unmaps list, deferred_count, and defer_stats. */
++   simple_mtx_t unmap_mtx;
++   struct list_head deferred_unmaps;
++   uint32_t deferred_count;
++   uint32_t deferred_peak;
++
++   /* Optional diagnostics (enabled only via PVR_DEFER_STATS=1). */
++   bool defer_stats_enabled;
++   bool defer_extra_seq;
++   uint64_t stat_unmap_inflight;
++   uint64_t stat_unmap_already_done;
++   uint64_t stat_drained;
++   uint64_t stat_wait_timeouts;
++   uint64_t stat_last_done_seq;
++   uint64_t stat_last_print_ms;
+ };
+ 
+ /*******************************************
+diff --git a/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.c b/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.c
+index 15d4299..c583614 100644
+--- a/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.c
++++ b/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.c
+@@ -26,8 +26,11 @@
+ #include <stdbool.h>
+ #include <stddef.h>
+ #include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
+ #include <sys/mman.h>
+ #include <sys/types.h>
++#include <time.h>
+ #include <vulkan/vulkan.h>
+ #include <unistd.h>
+ #include <xf86drm.h>
+@@ -408,10 +411,10 @@ VkResult pvr_drm_winsys_heap_alloc(struct pvr_winsys_heap *heap,
+    struct pvr_drm_winsys_vma *drm_vma;
+    VkResult result;
+ 
+-   drm_vma = vk_alloc(drm_ws->base.alloc,
+-                      sizeof(*drm_vma),
+-                      8,
+-                      VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
++   drm_vma = vk_zalloc(drm_ws->base.alloc,
++                       sizeof(*drm_vma),
++                       8,
++                       VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
+    if (!drm_vma) {
+       result = vk_error(NULL, VK_ERROR_OUT_OF_HOST_MEMORY);
+       goto err_out;
+@@ -432,7 +435,45 @@ err_out:
+    return result;
+ }
+ 
+-void pvr_drm_winsys_heap_free(struct pvr_winsys_vma *vma)
++struct pvr_drm_deferred_unmap {
++   struct list_head link;
++   struct pvr_drm_winsys_vma *drm_vma;
++   struct pvr_drm_winsys_bo *bo;
++   uint64_t dev_addr;
++   uint64_t mapped_size;
++   uint64_t retire_seq;
++};
++
++static uint64_t pvr_drm_now_ms(void)
++{
++   struct timespec ts;
++   clock_gettime(CLOCK_MONOTONIC, &ts);
++   return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000ULL);
++}
++
++static int64_t pvr_drm_deadline_ns(uint64_t timeout_ms)
++{
++   struct timespec ts;
++   clock_gettime(CLOCK_MONOTONIC, &ts);
++   return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec +
++          (int64_t)timeout_ms * 1000000LL;
++}
++
++static uint64_t pvr_drm_query_done_seq(struct pvr_drm_winsys *drm_ws)
++{
++   uint32_t handle = drm_ws->unmap_timeline_syncobj;
++   uint64_t done_seq = 0;
++
++   if (!handle)
++      return 0;
++
++   if (drmSyncobjQuery(drm_ws->base.render_fd, &handle, &done_seq, 1) != 0)
++      return 0;
++
++   return done_seq;
++}
++
++static void pvr_drm_winsys_heap_free_now(struct pvr_winsys_vma *vma)
+ {
+    struct pvr_drm_winsys *drm_ws = to_pvr_drm_winsys(vma->heap->ws);
+    struct pvr_drm_winsys_vma *drm_vma = to_pvr_drm_winsys_vma(vma);
+@@ -455,6 +496,219 @@ void pvr_drm_winsys_heap_free(struct pvr_winsys_vma *vma)
+    vk_free(drm_ws->base.alloc, drm_vma);
+ }
+ 
++void pvr_drm_winsys_defer_stats_print(struct pvr_drm_winsys *drm_ws,
++                                      const char *tag,
++                                      bool force)
++{
++   uint64_t now_ms;
++   uint64_t inflight, already_done, drained, timeouts, last_done, submit_seq;
++   uint32_t pending, peak;
++   bool extra;
++
++   if (!drm_ws->defer_stats_enabled)
++      return;
++
++   now_ms = pvr_drm_now_ms();
++   simple_mtx_lock(&drm_ws->unmap_mtx);
++   if (!force && now_ms - drm_ws->stat_last_print_ms < 5000ULL) {
++      simple_mtx_unlock(&drm_ws->unmap_mtx);
++      return;
++   }
++   drm_ws->stat_last_print_ms = now_ms;
++   inflight = drm_ws->stat_unmap_inflight;
++   already_done = drm_ws->stat_unmap_already_done;
++   drained = drm_ws->stat_drained;
++   timeouts = drm_ws->stat_wait_timeouts;
++   last_done = drm_ws->stat_last_done_seq;
++   pending = drm_ws->deferred_count;
++   peak = drm_ws->deferred_peak;
++   extra = drm_ws->defer_extra_seq;
++   simple_mtx_unlock(&drm_ws->unmap_mtx);
++
++   submit_seq = __atomic_load_n(&drm_ws->submit_seq, __ATOMIC_ACQUIRE);
++
++   fprintf(stderr,
++           "[PVR_DEFER_STATS %s pid=%d extra=%d] inflight=%llu already_done=%llu "
++           "drained=%llu pending=%u peak=%u submit_seq=%llu done_seq=%llu timeouts=%llu\n",
++           tag,
++           (int)getpid(),
++           extra ? 1 : 0,
++           (unsigned long long)inflight,
++           (unsigned long long)already_done,
++           (unsigned long long)drained,
++           pending,
++           peak,
++           (unsigned long long)submit_seq,
++           (unsigned long long)last_done,
++           (unsigned long long)timeouts);
++}
++
++uint64_t pvr_drm_winsys_submit_seq_begin(struct pvr_drm_winsys *drm_ws)
++{
++   simple_mtx_lock(&drm_ws->submit_mtx);
++   if (!drm_ws->unmap_timeline_syncobj)
++      return 0;
++
++   return drm_ws->submit_seq + 1;
++}
++
++void pvr_drm_winsys_submit_seq_end(struct pvr_drm_winsys *drm_ws,
++                                   uint64_t seq,
++                                   VkResult result)
++{
++   if (seq != 0 && result == VK_SUCCESS)
++      __atomic_store_n(&drm_ws->submit_seq, seq, __ATOMIC_RELEASE);
++
++   simple_mtx_unlock(&drm_ws->submit_mtx);
++
++   pvr_drm_winsys_drain_deferred_unmaps(drm_ws, false);
++}
++
++uint64_t pvr_drm_winsys_get_submit_seq(struct pvr_winsys *ws)
++{
++   struct pvr_drm_winsys *drm_ws = to_pvr_drm_winsys(ws);
++
++   if (!drm_ws->unmap_timeline_syncobj)
++      return 0;
++
++   return __atomic_load_n(&drm_ws->submit_seq, __ATOMIC_ACQUIRE);
++}
++
++uint64_t pvr_drm_winsys_get_done_seq(struct pvr_winsys *ws)
++{
++   struct pvr_drm_winsys *drm_ws = to_pvr_drm_winsys(ws);
++
++   return pvr_drm_query_done_seq(drm_ws);
++}
++
++void pvr_drm_winsys_drain_deferred_unmaps(struct pvr_drm_winsys *drm_ws,
++                                          bool wait)
++{
++   struct list_head ready;
++   bool force_drain = false;
++   uint64_t done_seq;
++
++   list_inithead(&ready);
++
++   simple_mtx_lock(&drm_ws->unmap_mtx);
++   if (list_is_empty(&drm_ws->deferred_unmaps)) {
++      simple_mtx_unlock(&drm_ws->unmap_mtx);
++      return;
++   }
++
++   if (wait && drm_ws->unmap_timeline_syncobj) {
++      uint32_t handle = drm_ws->unmap_timeline_syncobj;
++      uint64_t cur_seq = __atomic_load_n(&drm_ws->submit_seq, __ATOMIC_ACQUIRE);
++      uint64_t max_seq = 0;
++
++      list_for_each_entry(struct pvr_drm_deferred_unmap,
++                          entry,
++                          &drm_ws->deferred_unmaps,
++                          link) {
++         if (entry->retire_seq > max_seq)
++            max_seq = entry->retire_seq;
++      }
++
++      if (max_seq > cur_seq)
++         max_seq = cur_seq;
++
++      simple_mtx_unlock(&drm_ws->unmap_mtx);
++
++      if (max_seq > 0) {
++         int64_t timeout_ns = pvr_drm_deadline_ns(2000);
++         int ret = drmSyncobjTimelineWait(drm_ws->base.render_fd,
++                                          &handle,
++                                          &max_seq,
++                                          1,
++                                          timeout_ns,
++                                          DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT,
++                                          NULL);
++         if (ret != 0) {
++            simple_mtx_lock(&drm_ws->unmap_mtx);
++            drm_ws->stat_wait_timeouts++;
++            simple_mtx_unlock(&drm_ws->unmap_mtx);
++            mesa_logw("Timed out waiting for deferred unmap seq %llu (ret=%d)",
++                      (unsigned long long)max_seq,
++                      ret);
++            force_drain = true;
++         }
++      }
++
++      simple_mtx_lock(&drm_ws->unmap_mtx);
++   } else if (wait) {
++      force_drain = true;
++   }
++
++   done_seq = pvr_drm_query_done_seq(drm_ws);
++   if (done_seq > drm_ws->stat_last_done_seq)
++      drm_ws->stat_last_done_seq = done_seq;
++
++   list_for_each_entry_safe(struct pvr_drm_deferred_unmap,
++                            entry,
++                            &drm_ws->deferred_unmaps,
++                            link) {
++      if (force_drain || entry->retire_seq <= done_seq) {
++         list_del(&entry->link);
++         list_addtail(&entry->link, &ready);
++         drm_ws->deferred_count--;
++         drm_ws->stat_drained++;
++      }
++   }
++   simple_mtx_unlock(&drm_ws->unmap_mtx);
++
++   list_for_each_entry_safe(struct pvr_drm_deferred_unmap,
++                            entry,
++                            &ready,
++                            link) {
++      struct drm_pvr_ioctl_vm_unmap_args args = {
++         .vm_context_handle = drm_ws->vm_context,
++         .device_addr = entry->dev_addr,
++         .size = entry->mapped_size,
++      };
++      struct pvr_drm_winsys_vma *drm_vma = entry->drm_vma;
++      bool do_free;
++
++      list_del(&entry->link);
++
++      pvr_ioctlf(drm_ws->base.render_fd,
++                 DRM_IOCTL_PVR_VM_UNMAP,
++                 &args,
++                 VK_ERROR_UNKNOWN,
++                 "Unmap failed");
++
++      pvr_drm_buffer_release(entry->bo);
++
++      simple_mtx_lock(&drm_ws->unmap_mtx);
++      drm_vma->deferred_unmap = false;
++      do_free = drm_vma->deferred_free;
++      simple_mtx_unlock(&drm_ws->unmap_mtx);
++
++      if (do_free)
++         pvr_drm_winsys_heap_free_now(&drm_vma->base);
++
++      free(entry);
++   }
++}
++
++void pvr_drm_winsys_heap_free(struct pvr_winsys_vma *vma)
++{
++   struct pvr_drm_winsys *drm_ws = to_pvr_drm_winsys(vma->heap->ws);
++   struct pvr_drm_winsys_vma *drm_vma = to_pvr_drm_winsys_vma(vma);
++
++   /* A vma with an existing device mapping should not be freed. */
++   assert(!drm_vma->base.bo);
++
++   simple_mtx_lock(&drm_ws->unmap_mtx);
++   if (drm_vma->deferred_unmap) {
++      drm_vma->deferred_free = true;
++      simple_mtx_unlock(&drm_ws->unmap_mtx);
++      return;
++   }
++   simple_mtx_unlock(&drm_ws->unmap_mtx);
++
++   pvr_drm_winsys_heap_free_now(vma);
++}
++
+ VkResult pvr_drm_winsys_vma_map(struct pvr_winsys_vma *vma,
+                                 struct pvr_winsys_bo *bo,
+                                 uint64_t offset,
+@@ -463,6 +717,7 @@ VkResult pvr_drm_winsys_vma_map(struct pvr_winsys_vma *vma,
+ {
+    struct pvr_drm_winsys_bo *const drm_bo = to_pvr_drm_winsys_bo(bo);
+    struct pvr_drm_winsys *const drm_ws = to_pvr_drm_winsys(bo->ws);
++   struct pvr_drm_winsys_vma *const drm_vma = to_pvr_drm_winsys_vma(vma);
+    const uint32_t virt_offset = offset & (vma->heap->page_size - 1);
+    const uint64_t aligned_virt_size =
+       ALIGN_POT(virt_offset + size, vma->heap->page_size);
+@@ -477,10 +732,19 @@ VkResult pvr_drm_winsys_vma_map(struct pvr_winsys_vma *vma,
+                                                 drm_ws->vm_context };
+ 
+    VkResult result;
++   bool still_deferred;
+ 
+    /* Address should not be mapped already. */
+    assert(!vma->bo);
+ 
++   pvr_drm_winsys_drain_deferred_unmaps(drm_ws, false);
++
++   simple_mtx_lock(&drm_ws->unmap_mtx);
++   still_deferred = drm_vma->deferred_unmap;
++   simple_mtx_unlock(&drm_ws->unmap_mtx);
++   if (still_deferred)
++      pvr_drm_winsys_drain_deferred_unmaps(drm_ws, true);
++
+    /* Check if bo and vma can accommodate the given size and offset. */
+    if (ALIGN_POT(offset + size, vma->heap->page_size) > bo->size ||
+        aligned_virt_size > vma->size) {
+@@ -510,6 +774,10 @@ void pvr_drm_winsys_vma_unmap(struct pvr_winsys_vma *vma)
+ {
+    struct pvr_drm_winsys_bo *const drm_bo = to_pvr_drm_winsys_bo(vma->bo);
+    struct pvr_drm_winsys *const drm_ws = to_pvr_drm_winsys(vma->bo->ws);
++   struct pvr_drm_winsys_vma *const drm_vma = to_pvr_drm_winsys_vma(vma);
++   uint64_t cur_seq = __atomic_load_n(&drm_ws->submit_seq, __ATOMIC_ACQUIRE);
++   uint64_t done_seq = 0;
++   uint64_t retire_seq = 0;
+ 
+    struct drm_pvr_ioctl_vm_unmap_args args = {
+       .vm_context_handle = drm_ws->vm_context,
+@@ -520,6 +788,55 @@ void pvr_drm_winsys_vma_unmap(struct pvr_winsys_vma *vma)
+    /* Address should be mapped. */
+    assert(vma->bo);
+ 
++   if (cur_seq > 0 && drm_ws->unmap_timeline_syncobj) {
++      done_seq = pvr_drm_query_done_seq(drm_ws);
++      retire_seq = cur_seq + (drm_ws->defer_extra_seq ? 1 : 0);
++
++      if (done_seq < retire_seq) {
++         struct pvr_drm_deferred_unmap *entry = malloc(sizeof(*entry));
++         if (entry) {
++            entry->drm_vma = drm_vma;
++            entry->bo = drm_bo;
++            entry->dev_addr = vma->dev_addr.addr;
++            entry->mapped_size = vma->mapped_size;
++            entry->retire_seq = retire_seq;
++
++            simple_mtx_lock(&drm_ws->unmap_mtx);
++            drm_vma->deferred_unmap = true;
++            list_addtail(&entry->link, &drm_ws->deferred_unmaps);
++            drm_ws->deferred_count++;
++            if (drm_ws->deferred_count > drm_ws->deferred_peak)
++               drm_ws->deferred_peak = drm_ws->deferred_count;
++            if (drm_ws->defer_stats_enabled) {
++               drm_ws->stat_unmap_inflight++;
++               if (done_seq > drm_ws->stat_last_done_seq)
++                  drm_ws->stat_last_done_seq = done_seq;
++            }
++            simple_mtx_unlock(&drm_ws->unmap_mtx);
++
++            vma->bo = NULL;
++
++            if (drm_ws->defer_stats_enabled)
++               pvr_drm_winsys_defer_stats_print(drm_ws, "live", false);
++
++            pvr_drm_winsys_drain_deferred_unmaps(drm_ws, false);
++            return;
++         }
++      } else if (drm_ws->defer_stats_enabled) {
++         simple_mtx_lock(&drm_ws->unmap_mtx);
++         drm_ws->stat_unmap_already_done++;
++         if (done_seq > drm_ws->stat_last_done_seq)
++            drm_ws->stat_last_done_seq = done_seq;
++         simple_mtx_unlock(&drm_ws->unmap_mtx);
++
++         pvr_drm_winsys_defer_stats_print(drm_ws, "live", false);
++      }
++   } else if (drm_ws->defer_stats_enabled) {
++      simple_mtx_lock(&drm_ws->unmap_mtx);
++      drm_ws->stat_unmap_already_done++;
++      simple_mtx_unlock(&drm_ws->unmap_mtx);
++   }
++
+    pvr_ioctlf(drm_ws->base.render_fd,
+               DRM_IOCTL_PVR_VM_UNMAP,
+               &args,
+@@ -529,4 +846,6 @@ void pvr_drm_winsys_vma_unmap(struct pvr_winsys_vma *vma)
+    pvr_drm_buffer_release(drm_bo);
+ 
+    vma->bo = NULL;
++
++   pvr_drm_winsys_drain_deferred_unmaps(drm_ws, false);
+ }
+diff --git a/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.h b/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.h
+index b7879b1..edcadd0 100644
+--- a/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.h
++++ b/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.h
+@@ -46,6 +46,10 @@ struct pvr_drm_winsys_bo {
+ 
+ struct pvr_drm_winsys_vma {
+    struct pvr_winsys_vma base;
++
++   /* Protected by drm_ws->unmap_mtx. */
++   bool deferred_unmap;
++   bool deferred_free;
+ };
+ 
+ /*******************************************
+@@ -88,6 +92,18 @@ VkResult pvr_drm_winsys_vma_map(struct pvr_winsys_vma *vma,
+                                 pvr_dev_addr_t *dev_addr_out);
+ void pvr_drm_winsys_vma_unmap(struct pvr_winsys_vma *vma);
+ 
++uint64_t pvr_drm_winsys_submit_seq_begin(struct pvr_drm_winsys *drm_ws);
++void pvr_drm_winsys_submit_seq_end(struct pvr_drm_winsys *drm_ws,
++                                   uint64_t seq,
++                                   VkResult result);
++uint64_t pvr_drm_winsys_get_submit_seq(struct pvr_winsys *ws);
++uint64_t pvr_drm_winsys_get_done_seq(struct pvr_winsys *ws);
++void pvr_drm_winsys_drain_deferred_unmaps(struct pvr_drm_winsys *drm_ws,
++                                          bool wait);
++void pvr_drm_winsys_defer_stats_print(struct pvr_drm_winsys *drm_ws,
++                                      const char *tag,
++                                      bool force);
++
+ /*******************************************
+    helper macros
+  *******************************************/
+diff --git a/src/imagination/vulkan/winsys/powervr/pvr_drm_job_compute.c b/src/imagination/vulkan/winsys/powervr/pvr_drm_job_compute.c
+index b25c66f..9d2281e 100644
+--- a/src/imagination/vulkan/winsys/powervr/pvr_drm_job_compute.c
++++ b/src/imagination/vulkan/winsys/powervr/pvr_drm_job_compute.c
+@@ -31,6 +31,7 @@
+ 
+ #include "drm-uapi/pvr_drm.h"
+ #include "pvr_drm.h"
++#include "pvr_drm_bo.h"
+ #include "pvr_drm_job_common.h"
+ #include "pvr_drm_job_compute.h"
+ #include "pvr_winsys.h"
+@@ -172,11 +173,13 @@ VkResult pvr_drm_winsys_compute_submit(
+    UNUSED const struct pvr_device_info *dev_info,
+    struct vk_sync *signal_sync)
+ {
+-   const struct pvr_drm_winsys *drm_ws = to_pvr_drm_winsys(ctx->ws);
++   struct pvr_drm_winsys *drm_ws = to_pvr_drm_winsys(ctx->ws);
+    const struct pvr_drm_winsys_compute_ctx *drm_ctx =
+       to_pvr_drm_winsys_compute_ctx(ctx);
+ 
+-   struct drm_pvr_sync_op sync_ops[2];
++   struct drm_pvr_sync_op sync_ops[3];
++   uint64_t seq;
++   VkResult result;
+    struct drm_pvr_job job_args = {
+       .type = DRM_PVR_JOB_TYPE_COMPUTE,
+       .context_handle = drm_ctx->handle,
+@@ -214,10 +217,22 @@ VkResult pvr_drm_winsys_compute_submit(
+       };
+    }
+ 
++   seq = pvr_drm_winsys_submit_seq_begin(drm_ws);
++   if (seq) {
++      sync_ops[job_args.sync_ops.count++] = (struct drm_pvr_sync_op){
++         .handle = drm_ws->unmap_timeline_syncobj,
++         .flags = DRM_PVR_SYNC_OP_FLAG_SIGNAL |
++                  DRM_PVR_SYNC_OP_FLAG_HANDLE_TYPE_TIMELINE_SYNCOBJ,
++         .value = seq,
++      };
++   }
++
+    /* Returns VK_ERROR_OUT_OF_DEVICE_MEMORY to match pvrsrv. */
+-   return pvr_ioctlf(drm_ws->base.render_fd,
+-                     DRM_IOCTL_PVR_SUBMIT_JOBS,
+-                     &args,
+-                     VK_ERROR_OUT_OF_DEVICE_MEMORY,
+-                     "Failed to submit compute job");
++   result = pvr_ioctlf(drm_ws->base.render_fd,
++                       DRM_IOCTL_PVR_SUBMIT_JOBS,
++                       &args,
++                       VK_ERROR_OUT_OF_DEVICE_MEMORY,
++                       "Failed to submit compute job");
++   pvr_drm_winsys_submit_seq_end(drm_ws, seq, result);
++   return result;
+ }
+diff --git a/src/imagination/vulkan/winsys/powervr/pvr_drm_job_render.c b/src/imagination/vulkan/winsys/powervr/pvr_drm_job_render.c
+index 321bdbc..828f4e1 100644
+--- a/src/imagination/vulkan/winsys/powervr/pvr_drm_job_render.c
++++ b/src/imagination/vulkan/winsys/powervr/pvr_drm_job_render.c
+@@ -471,7 +471,7 @@ VkResult pvr_drm_winsys_render_submit(
+    struct vk_sync *signal_sync_frag)
+ 
+ {
+-   const struct pvr_drm_winsys *drm_ws = to_pvr_drm_winsys(ctx->ws);
++   struct pvr_drm_winsys *drm_ws = to_pvr_drm_winsys(ctx->ws);
+    const struct pvr_drm_winsys_render_ctx *drm_ctx =
+       to_pvr_drm_winsys_render_ctx(ctx);
+    const struct pvr_winsys_geometry_state *const geom_state =
+@@ -483,9 +483,11 @@ VkResult pvr_drm_winsys_render_submit(
+    const struct pvr_drm_winsys_rt_dataset *drm_rt_dataset =
+       to_pvr_drm_winsys_rt_dataset(submit_info->rt_dataset);
+ 
+-   struct drm_pvr_sync_op geom_sync_ops[2], pr_sync_ops[1], frag_sync_ops[3];
++   struct drm_pvr_sync_op geom_sync_ops[2], pr_sync_ops[2], frag_sync_ops[4];
+    unsigned num_geom_syncs = 0, num_pr_syncs = 0, num_frag_syncs = 0;
+    uint32_t geom_to_pr_syncobj;
++   uint64_t seq;
++   VkResult result;
+ 
+    struct drm_pvr_job jobs_args[3] = {
+       [0] = {
+@@ -615,6 +617,20 @@ VkResult pvr_drm_winsys_render_submit(
+       }
+    }
+ 
++   seq = pvr_drm_winsys_submit_seq_begin(drm_ws);
++   if (seq) {
++      struct drm_pvr_sync_op unmap_sig = {
++         .handle = drm_ws->unmap_timeline_syncobj,
++         .flags = DRM_PVR_SYNC_OP_FLAG_SIGNAL |
++                  DRM_PVR_SYNC_OP_FLAG_HANDLE_TYPE_TIMELINE_SYNCOBJ,
++         .value = seq,
++      };
++      if (submit_info->has_fragment_job)
++         frag_sync_ops[num_frag_syncs++] = unmap_sig;
++      else
++         pr_sync_ops[num_pr_syncs++] = unmap_sig;
++   }
++
+    jobs_args[0].sync_ops.count = num_geom_syncs;
+    jobs_args[1].sync_ops.count = num_pr_syncs;
+ 
+@@ -622,9 +638,11 @@ VkResult pvr_drm_winsys_render_submit(
+       jobs_args[2].sync_ops.count = num_frag_syncs;
+ 
+    /* Returns VK_ERROR_OUT_OF_DEVICE_MEMORY to match pvrsrv. */
+-   return pvr_ioctlf(drm_ws->base.render_fd,
+-                     DRM_IOCTL_PVR_SUBMIT_JOBS,
+-                     &args,
+-                     VK_ERROR_OUT_OF_DEVICE_MEMORY,
+-                     "Failed to submit render job");
++   result = pvr_ioctlf(drm_ws->base.render_fd,
++                       DRM_IOCTL_PVR_SUBMIT_JOBS,
++                       &args,
++                       VK_ERROR_OUT_OF_DEVICE_MEMORY,
++                       "Failed to submit render job");
++   pvr_drm_winsys_submit_seq_end(drm_ws, seq, result);
++   return result;
+ }
+diff --git a/src/imagination/vulkan/winsys/powervr/pvr_drm_job_transfer.c b/src/imagination/vulkan/winsys/powervr/pvr_drm_job_transfer.c
+index 9ae0f64..e5e217d 100644
+--- a/src/imagination/vulkan/winsys/powervr/pvr_drm_job_transfer.c
++++ b/src/imagination/vulkan/winsys/powervr/pvr_drm_job_transfer.c
+@@ -29,6 +29,7 @@
+ 
+ #include "drm-uapi/pvr_drm.h"
+ #include "pvr_drm.h"
++#include "pvr_drm_bo.h"
+ #include "pvr_drm_job_common.h"
+ #include "pvr_drm_job_transfer.h"
+ #include "pvr_winsys.h"
+@@ -128,11 +129,13 @@ VkResult pvr_drm_winsys_transfer_submit(
+    UNUSED const struct pvr_device_info *const dev_info,
+    struct vk_sync *signal_sync)
+ {
+-   const struct pvr_drm_winsys *drm_ws = to_pvr_drm_winsys(ctx->ws);
++   struct pvr_drm_winsys *drm_ws = to_pvr_drm_winsys(ctx->ws);
+    const struct pvr_drm_winsys_transfer_ctx *drm_ctx =
+       to_pvr_drm_winsys_transfer_ctx(ctx);
+ 
+-   struct drm_pvr_sync_op sync_ops[2];
++   struct drm_pvr_sync_op sync_ops[3];
++   uint64_t seq;
++   VkResult result;
+ 
+    struct drm_pvr_job job_args = {
+       .type = DRM_PVR_JOB_TYPE_TRANSFER_FRAG,
+@@ -171,10 +174,22 @@ VkResult pvr_drm_winsys_transfer_submit(
+       };
+    }
+ 
++   seq = pvr_drm_winsys_submit_seq_begin(drm_ws);
++   if (seq) {
++      sync_ops[job_args.sync_ops.count++] = (struct drm_pvr_sync_op){
++         .handle = drm_ws->unmap_timeline_syncobj,
++         .flags = DRM_PVR_SYNC_OP_FLAG_SIGNAL |
++                  DRM_PVR_SYNC_OP_FLAG_HANDLE_TYPE_TIMELINE_SYNCOBJ,
++         .value = seq,
++      };
++   }
++
+    /* Returns VK_ERROR_OUT_OF_DEVICE_MEMORY to match pvrsrv. */
+-   return pvr_ioctlf(drm_ws->base.render_fd,
+-                     DRM_IOCTL_PVR_SUBMIT_JOBS,
+-                     &args,
+-                     VK_ERROR_OUT_OF_DEVICE_MEMORY,
+-                     "Failed to submit transfer job");
++   result = pvr_ioctlf(drm_ws->base.render_fd,
++                       DRM_IOCTL_PVR_SUBMIT_JOBS,
++                       &args,
++                       VK_ERROR_OUT_OF_DEVICE_MEMORY,
++                       "Failed to submit transfer job");
++   pvr_drm_winsys_submit_seq_end(drm_ws, seq, result);
++   return result;
+ }
+diff --git a/src/imagination/vulkan/winsys/pvr_winsys.h b/src/imagination/vulkan/winsys/pvr_winsys.h
+index 90b2292..82fdf2a 100644
+--- a/src/imagination/vulkan/winsys/pvr_winsys.h
++++ b/src/imagination/vulkan/winsys/pvr_winsys.h
+@@ -451,6 +451,9 @@ struct pvr_winsys_ops {
+                                struct vk_sync_wait *waits,
+                                uint32_t wait_count,
+                                struct vk_sync_signal *signal_sync);
++
++   uint64_t (*get_submit_seq)(struct pvr_winsys *ws);
++   uint64_t (*get_done_seq)(struct pvr_winsys *ws);
+ };
+ 
+ struct pvr_winsys {

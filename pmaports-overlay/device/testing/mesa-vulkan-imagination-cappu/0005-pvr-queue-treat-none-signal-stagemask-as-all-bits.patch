@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: MIT
+# Mesa 26.3.2 patch: treat VK_PIPELINE_STAGE_2_NONE (0) signal stageMask as
+# PVR_PIPELINE_STAGE_ALL_BITS in pvr_process_queue_signals().
+# Fixes display scanout flicker with compositors (e.g. wlroots <= 0.20) that
+# leave VkSemaphoreSubmitInfo::stageMask unset on vkQueueSubmit2 signals.
+
+diff --git a/src/imagination/vulkan/pvr_arch_queue.c b/src/imagination/vulkan/pvr_arch_queue.c
+index cb6203e..5ff0d74 100644
+--- a/src/imagination/vulkan/pvr_arch_queue.c
++++ b/src/imagination/vulkan/pvr_arch_queue.c
+@@ -956,8 +956,15 @@ static VkResult pvr_process_queue_signals(struct pvr_queue *queue,
+ 
+    for (uint32_t signal_idx = 0; signal_idx < signal_count; signal_idx++) {
+       struct vk_sync_signal *signal = &signals[signal_idx];
++      /* Work around compositors (e.g. wlroots <= 0.20) that leave
++       * VkSemaphoreSubmitInfo::stageMask as VK_PIPELINE_STAGE_2_NONE (0) on
++       * vkQueueSubmit2 signal semaphores. Without this, wait_count is 0 and
++       * pvr_drm_winsys_null_job_submit() emits an already-signaled fence,
++       * causing unsynchronized display scanout flicker/tearing.
++       */
+       const enum pvr_pipeline_stage_bits signal_stage_src =
+-         pvr_stage_mask_src(signal->stage_mask);
++         signal->stage_mask ? pvr_stage_mask_src(signal->stage_mask)
++                            : PVR_PIPELINE_STAGE_ALL_BITS;
+       uint32_t wait_count = 0;
+ 
+       for (uint32_t i = 0; i < PVR_JOB_TYPE_MAX; i++) {

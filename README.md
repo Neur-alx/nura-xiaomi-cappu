@@ -2,7 +2,7 @@
 
 Unofficial mainline Linux (`v7.4-rc7`) kernel patchset, Device Tree, Mesa patches, and Nura / postmarketOS packaging overlay for the **Xiaomi Mi Pad 3 (`cappu`, MediaTek MT8176)**.
 
-> **Warning:** Stock Little Kernel (LK) has no `fastboot boot` and expects a standard Android v0 boot image without an MTK header (`mmcblk0p7`). Back up device partitions and keep recovery (e.g. TWRP on `mmcblk0p8`, `Neur-alx/android_twrp_xiaomi_cappu`) ready before flashing.
+> **Warning:** Stock Little Kernel (LK) has no `fastboot boot` and expects a standard Android v0 boot image without an MTK header (`mmcblk0p7`). Back up device partitions and keep recovery ready before flashing — see [TWRP `twrp-3.7.0_11-0-cappu-r3`](https://github.com/Neur-alx/android_twrp_xiaomi_cappu/releases/tag/twrp-3.7.0_11-0-cappu-r3) (dual-mode Android/Linux storage, MTP/Backup/Restore, passwordless rescue SSH at `ssh root@172.16.42.1`, and 1-click return to Android via `Wipe -> Format Data`).
 
 ## Hardware Baseline & Status
 
@@ -36,7 +36,7 @@ Unofficial mainline Linux (`v7.4-rc7`) kernel patchset, Device Tree, Mesa patche
 - `kernel-config/` — `m1-cappu.fragment` kernel configuration fragment on top of `arm64` `defconfig`.
 - `mesa-patches/` — 6 Mesa 26.3.2 PowerVR (`pvr`) compositor patches (upstream MRs !46452 & !47573, dmabuf linear filter, deferred fenced VMA unmap, `VK_PIPELINE_STAGE_2_NONE` signal `stageMask` fix, fenced CSB BO recycle pool).
 - `initramfs/` — Minimal standalone bringup initramfs (`init`, `udhcpc-wifi.sh`).
-- `pmaports-overlay/` — Packaging overlay for `device-xiaomi-cappu`, `firmware-xiaomi-cappu`, and `linux-xiaomi-cappu` (including `config-xiaomi-cappu.aarch64`).
+- `pmaports-overlay/` — Packaging overlay for `device-xiaomi-cappu`, `firmware-xiaomi-cappu`, `linux-xiaomi-cappu` (including `config-xiaomi-cappu.aarch64`), and `mesa-vulkan-imagination-cappu`.
 - `.github/workflows/` — Manual `workflow_dispatch` kernel + boot image build check (`build-kernel-bootimg.yml`).
 
 ## Build & Firmware Overview
@@ -52,7 +52,7 @@ The complete patch series (`0001`–`0047`) plus the Device Tree commit are also
 
 ### Mesa
 
-Apply `mesa-patches/*.patch` onto Mesa `26.3.2` when building `mesa-vulkan-imagination` for native `WLR_RENDERER=vulkan`.
+`pmaports-overlay/device/testing/mesa-vulkan-imagination-cappu/` builds a standalone PowerVR-only Vulkan ICD (`provides="mesa-vulkan-imagination=$pkgver-r99"`, `provider_priority=100`) from Mesa `26.3.2` with all 6 patches from `mesa-patches/` bundled directly in the package directory. `device-xiaomi-cappu` depends on it so fresh `pmbootstrap` builds start with native `WLR_RENDERER=vulkan`. The deferred DRM VMA unmap fix is also pushed for upstream review on [`Neur-alx/mesa` (`pvr-defer-vma-unmap`)](https://gitlab.freedesktop.org/Neur-alx/mesa/-/tree/pvr-defer-vma-unmap).
 
 ### Plug-and-Play Firmware
 

@@ -1,0 +1,269 @@
+# SPDX-License-Identifier: MIT
+# Mesa 26.3.2 patch: add a fenced CSB BO recycle pool per PowerVR device so
+# control stream buffers are reused after GPU completion instead of churning
+# DRM VMA allocations/unmaps every frame.
+
+diff --git a/src/imagination/vulkan/pvr_arch_csb.c b/src/imagination/vulkan/pvr_arch_csb.c
+index 66edec7..cf34867 100644
+--- a/src/imagination/vulkan/pvr_arch_csb.c
++++ b/src/imagination/vulkan/pvr_arch_csb.c
+@@ -121,16 +121,19 @@ static bool pvr_csb_buffer_extend(struct pvr_csb *csb)
+    STATIC_ASSERT(ROGUE_VDMCTRL_GUARD_SIZE_DEFAULT ==
+                  ROGUE_CDMCTRL_GUARD_SIZE_DEFAULT);
+ 
+-   result = pvr_bo_alloc(csb->device,
+-                         csb->device->heaps.general_heap,
+-                         PVR_CMD_BUFFER_CSB_BO_SIZE,
+-                         cache_line_size,
+-                         PVR_BO_ALLOC_FLAG_CPU_MAPPED,
+-                         &pvr_bo);
+-   if (result != VK_SUCCESS) {
+-      vk_error(csb->device, result);
+-      csb->status = result;
+-      return false;
++   pvr_bo = pvr_csb_bo_pool_get(csb->device);
++   if (!pvr_bo) {
++      result = pvr_bo_alloc(csb->device,
++                            csb->device->heaps.general_heap,
++                            PVR_CMD_BUFFER_CSB_BO_SIZE,
++                            cache_line_size,
++                            PVR_BO_ALLOC_FLAG_CPU_MAPPED,
++                            &pvr_bo);
++      if (result != VK_SUCCESS) {
++         vk_error(csb->device, result);
++         csb->status = result;
++         return false;
++      }
+    }
+ 
+    /* if this is not the first BO in csb */
+diff --git a/src/imagination/vulkan/pvr_arch_device.c b/src/imagination/vulkan/pvr_arch_device.c
+index 89e8139..50d7dc4 100644
+--- a/src/imagination/vulkan/pvr_arch_device.c
++++ b/src/imagination/vulkan/pvr_arch_device.c
+@@ -838,6 +838,8 @@ VkResult PVR_PER_ARCH(create_device)(struct pvr_physical_device *pdevice,
+    if (result != VK_SUCCESS)
+       goto err_vk_device_finish;
+ 
++   pvr_csb_bo_pool_init(device);
++
+    pvr_bo_suballocator_init(&device->suballoc_general,
+                             device->heaps.general_heap,
+                             device,
+@@ -1010,6 +1012,7 @@ err_dec_device_count:
+    pvr_bo_suballocator_fini(&device->suballoc_pds);
+    pvr_bo_suballocator_fini(&device->suballoc_general);
+ 
++   pvr_csb_bo_pool_finish(device);
+    pvr_bo_store_destroy(device);
+ 
+ err_vk_device_finish:
+@@ -1072,6 +1075,7 @@ void PVR_PER_ARCH(destroy_device)(struct pvr_device *device,
+    pvr_bo_suballocator_fini(&device->suballoc_transfer);
+    pvr_bo_suballocator_fini(&device->suballoc_pds);
+    pvr_bo_suballocator_fini(&device->suballoc_general);
++   pvr_csb_bo_pool_finish(device);
+    pvr_bo_store_destroy(device);
+    pvr_winsys_destroy(device->ws);
+    p_atomic_dec(&device->instance->active_device_count);
+diff --git a/src/imagination/vulkan/pvr_csb.c b/src/imagination/vulkan/pvr_csb.c
+index deaae4f..11f1fdd 100644
+--- a/src/imagination/vulkan/pvr_csb.c
++++ b/src/imagination/vulkan/pvr_csb.c
+@@ -32,6 +32,8 @@
+ #include <assert.h>
+ #include <stdbool.h>
+ #include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
+ #include <string.h>
+ #include <vulkan/vulkan.h>
+ 
+@@ -105,6 +107,121 @@ void pvr_csb_init(struct pvr_device *device,
+  *
+  * \sa #pvr_csb_init()
+  */
++void pvr_csb_bo_pool_init(struct pvr_device *device)
++{
++   struct pvr_csb_bo_pool *pool = &device->csb_bo_pool;
++   const char *stats_env = getenv("PVR_DEFER_STATS");
++
++   memset(pool, 0, sizeof(*pool));
++   simple_mtx_init(&pool->mtx, mtx_plain);
++   pool->stats_enabled = stats_env && stats_env[0] == '1';
++}
++
++void pvr_csb_bo_pool_finish(struct pvr_device *device)
++{
++   struct pvr_csb_bo_pool *pool = &device->csb_bo_pool;
++   uint32_t freed = 0;
++
++   simple_mtx_lock(&pool->mtx);
++   while (pool->count > 0) {
++      struct pvr_bo *bo = pool->entries[pool->head].bo;
++      pool->entries[pool->head].bo = NULL;
++      pool->entries[pool->head].retire_seq = 0;
++      pool->head = (pool->head + 1U) % PVR_CSB_BO_POOL_MAX;
++      pool->count--;
++      freed++;
++      pvr_bo_free(device, bo);
++   }
++   if (pool->stats_enabled &&
++       (pool->stat_hits || pool->stat_misses || pool->stat_puts ||
++        pool->stat_drops || freed)) {
++      fprintf(stderr,
++              "pvr-csb-pool: destroy hits=%llu misses=%llu puts=%llu "
++              "drops=%llu freed=%u\n",
++              (unsigned long long)pool->stat_hits,
++              (unsigned long long)pool->stat_misses,
++              (unsigned long long)pool->stat_puts,
++              (unsigned long long)pool->stat_drops,
++              freed);
++   }
++   simple_mtx_unlock(&pool->mtx);
++   simple_mtx_destroy(&pool->mtx);
++}
++
++struct pvr_bo *pvr_csb_bo_pool_get(struct pvr_device *device)
++{
++   struct pvr_csb_bo_pool *pool = &device->csb_bo_pool;
++   struct pvr_winsys *ws = device->ws;
++   struct pvr_bo *bo = NULL;
++
++   if (!ws->ops->get_done_seq)
++      return NULL;
++
++   simple_mtx_lock(&pool->mtx);
++   if (pool->count > 0) {
++      const struct pvr_csb_bo_pool_entry *entry = &pool->entries[pool->head];
++
++      if (entry->retire_seq > pool->last_done_seq) {
++         const uint64_t done_seq = ws->ops->get_done_seq(ws);
++         if (done_seq > pool->last_done_seq)
++            pool->last_done_seq = done_seq;
++      }
++
++      if (entry->retire_seq <= pool->last_done_seq) {
++         bo = entry->bo;
++         pool->entries[pool->head].bo = NULL;
++         pool->entries[pool->head].retire_seq = 0;
++         pool->head = (pool->head + 1U) % PVR_CSB_BO_POOL_MAX;
++         pool->count--;
++         if (pool->stats_enabled)
++            pool->stat_hits++;
++      } else if (pool->stats_enabled) {
++         pool->stat_misses++;
++      }
++   } else if (pool->stats_enabled) {
++      pool->stat_misses++;
++   }
++   simple_mtx_unlock(&pool->mtx);
++
++   return bo;
++}
++
++bool pvr_csb_bo_pool_put(struct pvr_device *device, struct pvr_bo *pvr_bo)
++{
++   struct pvr_csb_bo_pool *pool;
++   struct pvr_winsys *ws;
++   uint64_t submit_seq;
++   bool pooled = false;
++
++   if (!device || !pvr_bo || !pvr_bo->bo || !device->ws->ops->get_submit_seq)
++      return false;
++
++   if (pvr_bo->bo->size != PVR_CMD_BUFFER_CSB_BO_SIZE || !pvr_bo->bo->map)
++      return false;
++
++   pool = &device->csb_bo_pool;
++   ws = device->ws;
++   submit_seq = ws->ops->get_submit_seq(ws);
++   if (submit_seq == 0)
++      return false;
++
++   simple_mtx_lock(&pool->mtx);
++   if (pool->count < PVR_CSB_BO_POOL_MAX) {
++      pool->entries[pool->tail].bo = pvr_bo;
++      pool->entries[pool->tail].retire_seq = submit_seq;
++      pool->tail = (pool->tail + 1U) % PVR_CSB_BO_POOL_MAX;
++      pool->count++;
++      pooled = true;
++      if (pool->stats_enabled)
++         pool->stat_puts++;
++   } else if (pool->stats_enabled) {
++      pool->stat_drops++;
++   }
++   simple_mtx_unlock(&pool->mtx);
++
++   return pooled;
++}
++
+ void pvr_csb_finish(struct pvr_csb *csb)
+ {
+ #if MESA_DEBUG
+@@ -118,7 +235,8 @@ void pvr_csb_finish(struct pvr_csb *csb)
+    } else {
+       list_for_each_entry_safe (struct pvr_bo, pvr_bo, &csb->pvr_bo_list, link) {
+          list_del(&pvr_bo->link);
+-         pvr_bo_free(csb->device, pvr_bo);
++         if (!pvr_csb_bo_pool_put(csb->device, pvr_bo))
++            pvr_bo_free(csb->device, pvr_bo);
+       }
+    }
+ 
+diff --git a/src/imagination/vulkan/pvr_csb.h b/src/imagination/vulkan/pvr_csb.h
+index 07a49df..c83e5d3 100644
+--- a/src/imagination/vulkan/pvr_csb.h
++++ b/src/imagination/vulkan/pvr_csb.h
+@@ -245,6 +245,11 @@ static inline void pvr_csb_clear_relocation_mark(UNUSED struct pvr_csb *csb)
+ /** @} */
+ /* End of \defgroup CSB relocation marking. */
+ 
++void pvr_csb_bo_pool_init(struct pvr_device *device);
++void pvr_csb_bo_pool_finish(struct pvr_device *device);
++struct pvr_bo *pvr_csb_bo_pool_get(struct pvr_device *device);
++bool pvr_csb_bo_pool_put(struct pvr_device *device, struct pvr_bo *pvr_bo);
++
+ void pvr_csb_init(struct pvr_device *device,
+                   enum pvr_cmd_stream_type stream_type,
+                   struct pvr_csb *csb);
+diff --git a/src/imagination/vulkan/pvr_device.h b/src/imagination/vulkan/pvr_device.h
+index 5b9e96d..f617ee7 100644
+--- a/src/imagination/vulkan/pvr_device.h
++++ b/src/imagination/vulkan/pvr_device.h
+@@ -53,6 +53,27 @@ struct pvr_compute_query_shader {
+    struct pvr_pds_upload pds_sec_code;
+ };
+ 
++#define PVR_CSB_BO_POOL_MAX 64U
++
++struct pvr_csb_bo_pool_entry {
++   struct pvr_bo *bo;
++   uint64_t retire_seq;
++};
++
++struct pvr_csb_bo_pool {
++   simple_mtx_t mtx;
++   struct pvr_csb_bo_pool_entry entries[PVR_CSB_BO_POOL_MAX];
++   uint32_t head;
++   uint32_t tail;
++   uint32_t count;
++   uint64_t last_done_seq;
++   bool stats_enabled;
++   uint64_t stat_hits;
++   uint64_t stat_misses;
++   uint64_t stat_puts;
++   uint64_t stat_drops;
++};
++
+ struct pvr_device {
+    struct vk_device vk;
+    struct pvr_instance *instance;
+@@ -139,6 +160,7 @@ struct pvr_device {
+    struct pvr_spm_scratch_buffer_store spm_scratch_buffer_store;
+ 
+    struct pvr_bo_store *bo_store;
++   struct pvr_csb_bo_pool csb_bo_pool;
+ 
+    struct pvr_bo *robustness_buffer;
+ 

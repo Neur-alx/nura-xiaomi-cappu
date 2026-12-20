@@ -1,0 +1,82 @@
+# Maintainer: Alex Novak <neur-alx@agentmail.to>
+pkgname=mesa-vulkan-imagination-cappu
+pkgver=26.3.2
+pkgrel=1
+pkgdesc="Patched Mesa PowerVR GX6250 Vulkan ICD for Xiaomi Mi Pad 3 (cappu)"
+url="https://www.mesa3d.org"
+arch="aarch64"
+license="MIT"
+provides="mesa-vulkan-imagination=$pkgver-r99"
+provider_priority=100
+replaces="mesa-vulkan-imagination"
+options="!check"
+makedepends="
+	bison
+	eudev-dev
+	expat-dev
+	findutils
+	flex
+	glslang-dev
+	libdisplay-info-dev
+	libdrm-dev
+	libxml2-dev
+	llvm23-dev
+	meson
+	py3-mako
+	py3-packaging
+	py3-yaml
+	python3
+	spirv-tools-dev
+	vulkan-loader-dev
+	wayland-dev
+	wayland-protocols
+	zlib-dev
+	zstd-dev
+"
+source="
+	https://archive.mesa3d.org/mesa-$pkgver.tar.xz
+	0001-pvr-mr46452-wsi-mask-storage.patch
+	0002-pvr-mr47573-subpass-external-barriers.patch
+	0003-pvr-formats-expose-linear-filter-for-dmabuf.patch
+	0004-pvr-drm-deferred-fenced-vma-unmap.patch
+	0005-pvr-queue-treat-none-signal-stagemask-as-all-bits.patch
+	0006-pvr-csb-add-fenced-bo-recycle-pool.patch
+"
+builddir="$srcdir/mesa-$pkgver"
+
+build() {
+	abuild-meson \
+		-Db_ndebug=true \
+		-Dbuildtype=release \
+		-Dprefix=/usr \
+		-Dvulkan-drivers=imagination \
+		-Dgallium-drivers= \
+		-Dplatforms=wayland \
+		-Dglx=disabled \
+		-Degl=disabled \
+		-Dgles1=disabled \
+		-Dgles2=disabled \
+		-Dopengl=false \
+		-Dvalgrind=disabled \
+		-Dvideo-codecs= \
+		-Dtools= \
+		. output
+	meson compile -C output
+}
+
+package() {
+	install -Dm755 output/src/imagination/vulkan/libvulkan_powervr_mesa.so \
+		"$pkgdir/usr/lib/libvulkan_powervr_mesa.so"
+	install -Dm644 output/src/imagination/vulkan/powervr_mesa_icd.aarch64.json \
+		"$pkgdir/usr/share/vulkan/icd.d/powervr_mesa_icd.aarch64.json"
+}
+
+sha512sums="
+5310730e3f3e4b8c258667dc0d38cb363da9ba29898ab20f47616e229817ca023ba6b2e660abf4392f72911e3211320d36ead699d09a615b3316060cbfd3b31a  mesa-26.3.2.tar.xz
+060a42f7b430ba38fb27b3fa3ab8ec636c890fd01c3a17ecd63fda1ee430680ef20b58a4f840eed33d5acc1fb6190ac36f8b4099ac6cc6995f90e41b8f8657e2  0001-pvr-mr46452-wsi-mask-storage.patch
+8d2edc333c3bede26cf64fec4b5ca7c25d6c152e2d2f48d491338ed799add56863767b3bc2ae8e29ac691536e3efc529c5ceaa1bb6a8ff4951274b93b33b6328  0002-pvr-mr47573-subpass-external-barriers.patch
+3f5b7023f4740069c6d47cab1db8a22efc13c60dbc85e94967505952f01923cd0dd6686c3216bcf48452c9105726795657bb9a29e960e9b4d35967abf308580c  0003-pvr-formats-expose-linear-filter-for-dmabuf.patch
+d838082c4bb5afa6d77fd59388ea37be831a76ea57b9c8182a534a6a02412d7cdef86eceeda788d0d38ebdd0f34f6f5077c7584ea40b418c3c3c2cc779549c35  0004-pvr-drm-deferred-fenced-vma-unmap.patch
+05814c66d64996d43ee0129b4b8f28ffc83e477a7be641c9a3df088ccd0784b98f111ceb8baa983fb92c034a662a3bc18f373d1dae92d1dc1eefcb2ded62d762  0005-pvr-queue-treat-none-signal-stagemask-as-all-bits.patch
+f62e74addd956ed91b4e344ed6c9ac773cdf0381851dd0d3344e183b24a4218b90b4a6e46c2180ec52aaf6caccb06044d2be945f0eb0c25d37e7a2b8532e3ec2  0006-pvr-csb-add-fenced-bo-recycle-pool.patch
+"

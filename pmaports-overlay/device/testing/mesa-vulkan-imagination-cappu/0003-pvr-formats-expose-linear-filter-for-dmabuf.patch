@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MIT
+# Mesa 26.3.2 patch: expose VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_FILTER_LINEAR_BIT
+# alongside the IMG 2D bit on PowerVR so Wayland compositors (wlroots) can
+# sample imported dmabufs with linear filtering.
+
+diff --git a/src/imagination/vulkan/pvr_formats.c b/src/imagination/vulkan/pvr_formats.c
+index 770e573..515ecc1 100644
+--- a/src/imagination/vulkan/pvr_formats.c
++++ b/src/imagination/vulkan/pvr_formats.c
+@@ -290,7 +290,8 @@ pvr_get_image_format_features2(struct pvr_physical_device *pdevice,
+          if (!vk_format_is_int(vk_format) &&
+              !vk_format_is_depth_or_stencil(vk_format) &&
+              first_component_size < 32) {
+-            flags |= VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_FILTER_LINEAR_2D_BIT_IMG;
++            flags |= VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_FILTER_LINEAR_2D_BIT_IMG |
++                     VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+          }
+ 
+          if (ycbcr_info) {
