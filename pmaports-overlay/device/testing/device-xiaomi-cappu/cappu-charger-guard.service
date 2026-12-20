@@ -1,0 +1,7 @@
+[Unit]
+Description=Xiaomi Mi Pad 3 dynamic USB-C charger limit and battery temp guard
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/cappu-charger-init

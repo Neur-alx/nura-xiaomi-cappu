@@ -1,0 +1,14 @@
+[Unit]
+Description=WirePlumber for camera-only PipeWire (libcamera monitor only)
+BindsTo=camera-pipewire.service
+After=camera-pipewire.service
+Before=xdg-desktop-portal.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/wireplumber
+Restart=on-failure
+Slice=session.slice
+
+[Install]
+WantedBy=camera-pipewire.service

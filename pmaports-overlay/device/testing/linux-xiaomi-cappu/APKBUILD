@@ -1,0 +1,72 @@
+# Reference: <https://postmarketos.org/vendorkernel>
+# Kernel config based on: arch/arm64/configs/defconfig
+# Maintainer: Alex Novak <neur-alx@agentmail.to>
+pkgname=linux-xiaomi-cappu
+pkgver=7.4.0_rc7
+pkgrel=0
+pkgdesc="Mainline Linux 7.4-rc7 kernel fork for Xiaomi Mi Pad 3 (cappu)"
+arch="aarch64"
+_carch="arm64"
+_flavor="${pkgname#linux-}"
+url="https://github.com/Neur-alx/linux/tree/xiaomi-cappu-v7.4-rc7"
+license="GPL-2.0-only"
+options="!strip !check !tracedeps pmb:cross-native pmb:kconfigcheck-nftables"
+makedepends="
+	bash
+	bc
+	bison
+	clang
+	devicepkg-dev
+	findutils
+	flex
+	gmp-dev
+	lld
+	llvm
+	mpc1-dev
+	mpfr-dev
+	openssl-dev
+	perl
+	postmarketos-installkernel
+	python3
+	xz
+"
+
+_commit="f2644a01a7930f854e12d8caeb8e71b8e6bdc4ae"
+_config="config-$_flavor.$arch"
+source="
+	linux-xiaomi-cappu-f2644a01a7930f854e12d8caeb8e71b8e6bdc4ae.tar.gz::https://github.com/Neur-alx/linux/archive/$_commit/linux-xiaomi-cappu-f2644a01a7930f854e12d8caeb8e71b8e6bdc4ae.tar.gz
+	$_config
+"
+builddir="$srcdir/linux-$_commit"
+
+prepare() {
+	default_prepare
+	cp "$srcdir/$_config" .config
+}
+
+build() {
+	unset LDFLAGS
+	make ARCH="$_carch" CC="${CC:-gcc}" \
+		KBUILD_BUILD_VERSION="$((pkgrel + 1))-postmarketOS" \
+		Image.gz modules dtbs
+}
+
+package() {
+	mkdir -p "$pkgdir/boot"
+	install -Dm644 arch/arm64/boot/Image.gz "$pkgdir/boot/vmlinuz"
+	install -Dm644 arch/arm64/boot/dts/mediatek/mt8176-xiaomi-cappu.dtb \
+		"$pkgdir/boot/dtbs/mediatek/mt8176-xiaomi-cappu.dtb"
+	make INSTALL_MOD_PATH="$pkgdir/usr" INSTALL_MOD_STRIP=1 modules_install
+	rm -f "$pkgdir"/usr/lib/modules/*/build "$pkgdir"/usr/lib/modules/*/source
+
+	local _krel
+	_krel="$(make -s kernelrelease)"
+	install -Dm644 .config "$pkgdir/boot/config-$_krel"
+	printf '%s\n' "$_krel" | install -Dm644 /dev/stdin \
+		"$pkgdir/usr/share/kernel/$_flavor/kernel.release"
+}
+
+sha512sums="
+80cbc860659392c9d3ac5656d450770a1f9a9fa6b0507f84d4a5b66fa50c4bdb41b5dcbd4929eb9701c1b14720ad29db7f66f21a575139c5c914bdc4bbc72365  linux-xiaomi-cappu-f2644a01a7930f854e12d8caeb8e71b8e6bdc4ae.tar.gz
+eeb52a0a87c9aa8841aa8397d51cefb6316390827ce46b54bb1348e4ca452853cf64ebce2dd1a53f94edce3ef87c0543ca4ba1a511ace5446f65fa74b4606ba4  config-xiaomi-cappu.aarch64
+"

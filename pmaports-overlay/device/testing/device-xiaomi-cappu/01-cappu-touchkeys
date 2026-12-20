@@ -1,0 +1,6 @@
+[org/gnome/shell/keybindings]
+toggle-overview=@as []
+toggle-application-view=['<Super>a', 'XF86HomePage']
+
+[org/gnome/settings-daemon/plugins/media-keys]
+control-center=['XF86MenuKB']

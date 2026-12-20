@@ -1,0 +1,42 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Follow lcd-bl power/brightness transitions for the capacitive button backlight.
+# Writes only on state changes so manual UPower/sysfs overrides keep working
+# while the screen stays on. Suspend is handled by leds-gpio (LED_CORE_SUSPENDRESUME).
+
+LED=/sys/class/leds/white:kbd_backlight/brightness
+BL_POWER=/sys/class/backlight/lcd-bl/bl_power
+BL_BRT=/sys/class/backlight/lcd-bl/brightness
+
+cleanup() {
+	[ -w "$LED" ] && echo 0 > "$LED" 2>/dev/null || true
+	exit 0
+}
+trap cleanup INT TERM EXIT
+
+# Wait briefly for sysfs devices at boot
+i=0
+while [ $i -lt 30 ]; do
+	if [ -w "$LED" ] && [ -r "$BL_POWER" ] && [ -r "$BL_BRT" ]; then
+		break
+	fi
+	i=$((i + 1))
+	sleep 1
+done
+[ -w "$LED" ] && [ -r "$BL_POWER" ] && [ -r "$BL_BRT" ] || exit 0
+
+prev=""
+while true; do
+	read -r pwr < "$BL_POWER" 2>/dev/null || pwr=4
+	read -r brt < "$BL_BRT" 2>/dev/null || brt=0
+	if [ "$pwr" -eq 0 ] 2>/dev/null && [ "$brt" -gt 0 ] 2>/dev/null; then
+		state=1
+	else
+		state=0
+	fi
+	if [ "$state" != "$prev" ]; then
+		echo "$state" > "$LED" 2>/dev/null || true
+		prev="$state"
+	fi
+	sleep 1
+done

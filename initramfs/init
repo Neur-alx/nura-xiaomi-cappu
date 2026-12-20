@@ -1,0 +1,121 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+mkdir -p /proc /sys /dev /run /tmp /mnt /sys/kernel/config /sys/fs/pstore
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+mkdir -p /dev/pts /dev/shm
+mount -t devpts devpts /dev/pts
+mount -t tmpfs tmpfs /run
+mount -t configfs none /sys/kernel/config 2>/dev/null || true
+mount -t pstore pstore /sys/fs/pstore 2>/dev/null || true
+mount -t debugfs none /sys/kernel/debug 2>/dev/null || true
+
+# Snapshot early boot dmesg
+dmesg > /run/boot-dmesg.log 2>&1 || true
+dmesg -n 4 2>/dev/null || true
+
+TTY=/dev/console
+[ -c /dev/tty0 ] && TTY=/dev/tty0
+
+ip link set lo up
+mkdir -p /var/log /run/wpa_supplicant
+
+# Delayed USB-Ethernet gadget (usb0, 172.16.42.1/24) in parallel to Wi-Fi
+(
+	sleep 5
+	UDC=""
+	i=0
+	while [ "$i" -lt 10 ]; do
+		if [ -e /sys/class/udc/11271000.usb ]; then
+			UDC="11271000.usb"
+			break
+		fi
+		for d in /sys/class/udc/*; do
+			if [ -e "$d" ]; then
+				UDC=$(basename "$d")
+				break 2
+			fi
+		done
+		sleep 1
+		i=$((i + 1))
+	done
+
+	if [ -n "$UDC" ] && [ -d /sys/kernel/config/usb_gadget ]; then
+		G=/sys/kernel/config/usb_gadget/g1
+		mkdir -p "$G"
+		echo 0x1d6b > "$G/idVendor"
+		echo 0x0104 > "$G/idProduct"
+		echo 0x0100 > "$G/bcdDevice"
+		echo 0x0200 > "$G/bcdUSB"
+
+		mkdir -p "$G/strings/0x409"
+		echo "cappu" > "$G/strings/0x409/serialnumber"
+		echo "Nura" > "$G/strings/0x409/manufacturer"
+		echo "Xiaomi Mi Pad 3" > "$G/strings/0x409/product"
+
+		mkdir -p "$G/configs/c.1/strings/0x409"
+		echo "ECM USB Ethernet" > "$G/configs/c.1/strings/0x409/configuration"
+		echo 250 > "$G/configs/c.1/MaxPower"
+
+		mkdir -p "$G/functions/ecm.usb0"
+		echo "02:11:22:33:44:55" > "$G/functions/ecm.usb0/dev_addr"
+		echo "02:11:22:33:44:66" > "$G/functions/ecm.usb0/host_addr"
+		ln -sf "$G/functions/ecm.usb0" "$G/configs/c.1/"
+
+		echo "$UDC" > "$G/UDC"
+
+		USB_IF=$(cat "$G/functions/ecm.usb0/ifname" 2>/dev/null || echo usb0)
+		j=0
+		while [ "$j" -lt 8 ] && [ ! -e "/sys/class/net/$USB_IF" ]; do
+			sleep 1
+			j=$((j + 1))
+		done
+		if [ -e "/sys/class/net/$USB_IF" ]; then
+			ip addr add 172.16.42.1/24 dev "$USB_IF" 2>/dev/null || ifconfig "$USB_IF" 172.16.42.1 netmask 255.255.255.0 up
+			ip link set "$USB_IF" up
+		fi
+	fi
+) >/var/log/usb-gadget.log 2>&1 &
+
+# Wait up to 12s for onboard BCM4356 Wi-Fi (wlan0)
+i=0
+while [ "$i" -lt 12 ] && [ ! -e /sys/class/net/wlan0 ]; do
+	sleep 1
+	i=$((i + 1))
+done
+
+if [ -e /sys/class/net/wlan0 ] && [ -f /etc/wpa_supplicant.conf ]; then
+	ip link set wlan0 up
+	wpa_supplicant -Dnl80211 -i wlan0 -c /etc/wpa_supplicant.conf >/var/log/wpa.log 2>&1 &
+	c=0
+	while [ "$c" -lt 15 ]; do
+		[ "$(cat /sys/class/net/wlan0/carrier 2>/dev/null)" = "1" ] && break
+		sleep 1
+		c=$((c + 1))
+	done
+	udhcpc -i wlan0 -t 10 -n -q -s /sbin/udhcpc-wifi.sh || true
+fi
+
+# Start Dropbear SSH (user: root / pass: nura)
+mkdir -p /etc/dropbear
+if [ ! -f /etc/dropbear/dropbear_ed25519_host_key ]; then
+	dropbearkey -t ed25519 -f /etc/dropbear/dropbear_ed25519_host_key >/dev/null 2>&1
+fi
+dropbear -E -p 22 2>/var/log/dropbear.log || true
+
+# Refresh dmesg snapshot and print compact Wi-Fi status
+dmesg > /run/boot-dmesg.log 2>&1 || true
+{
+	echo "=== WIFI ==="
+	ip addr show dev wlan0 2>&1 || true
+	tail -n 6 /var/log/wpa.log 2>&1 || true
+	dmesg | grep -iE '11260000|mmc3|sdio|brcmf|firmware|wlan' | tail -n 14 || true
+} > "$TTY" 2>&1 || true
+
+# Keep init alive and spawn interactive shell on console if available
+while true; do
+	/bin/sh </dev/console >/dev/console 2>&1 || sleep 2
+done

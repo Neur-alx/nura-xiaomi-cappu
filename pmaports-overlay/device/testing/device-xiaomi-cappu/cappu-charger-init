@@ -1,0 +1,86 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Dynamic Xiaomi Mi Pad 3 (bq24297 + TUSB320) charge current & 0..45 C temp guard.
+PSY=/sys/class/power_supply/bq24190-charger
+GAUGE=/sys/class/power_supply/bq27520-0
+[ -d "$PSY" ] || exit 0
+
+write_attr() {
+	[ -w "$1" ] && printf '%s\n' "$2" > "$1" 2>/dev/null || true
+}
+
+# 1) Battery temperature guard: pause outside 0..45 C, resume inside 2..42 C.
+TEMP=""
+[ -r "$GAUGE/temp" ] && TEMP="$(cat "$GAUGE/temp" 2>/dev/null)"
+CUR_CHG="$(cat "$PSY/f_chg_config" 2>/dev/null)"
+case "$TEMP" in
+	''|*[!0-9-]*)
+		# Unreadable gauge: leave charging enabled unless already disabled.
+		[ "$CUR_CHG" = "0" ] || write_attr "$PSY/f_chg_config" 1
+		;;
+	*)
+		if [ "$TEMP" -lt 0 ] || [ "$TEMP" -gt 450 ]; then
+			[ "$CUR_CHG" = "0" ] || logger -t cappu-charger-guard "Battery temp ${TEMP}/10 C out of range; pausing charge"
+			write_attr "$PSY/f_chg_config" 0
+			exit 0
+		elif [ "$TEMP" -ge 20 ] && [ "$TEMP" -le 420 ]; then
+			[ "$CUR_CHG" = "1" ] || logger -t cappu-charger-guard "Battery temp ${TEMP}/10 C safe; resuming charge"
+			write_attr "$PSY/f_chg_config" 1
+		fi
+		;;
+esac
+
+# 2) Read TUSB320 reg 0x08 CURRENT_MODE_DETECT bits [5:4] (0=def, 1=1.5A, 3=3.0A).
+#    Prefer debugfs regmap if exposed, else I2C_RDWR on /dev/i2c-4 addr 0x47.
+CC_MODE=""
+if [ -r /sys/kernel/debug/regmap/4-0047/registers ]; then
+	R08="$(awk -F': ' '/^(08|0008):/{print $2; exit}' /sys/kernel/debug/regmap/4-0047/registers 2>/dev/null)"
+	if [ -n "$R08" ]; then
+		CC_MODE="$(( (0x$R08 >> 4) & 3 ))"
+	fi
+fi
+if [ -z "$CC_MODE" ] && [ -c /dev/i2c-4 ] && command -v python3 >/dev/null 2>&1; then
+	CC_MODE="$(python3 - <<'PY' 2>/dev/null || true
+import ctypes, fcntl, os
+I2C_RDWR = 0x0707
+I2C_M_RD = 0x0001
+class I2CMsg(ctypes.Structure):
+    _fields_ = [("addr", ctypes.c_uint16), ("flags", ctypes.c_uint16),
+                ("len", ctypes.c_uint16), ("buf", ctypes.c_void_p)]
+class I2CRdwrData(ctypes.Structure):
+    _fields_ = [("msgs", ctypes.POINTER(I2CMsg)), ("nmsgs", ctypes.c_uint32)]
+fd = os.open("/dev/i2c-4", os.O_RDWR)
+try:
+    wbuf = (ctypes.c_ubyte * 1)(0x08)
+    rbuf = (ctypes.c_ubyte * 1)()
+    msgs = (I2CMsg * 2)(
+        I2CMsg(0x47, 0, 1, ctypes.addressof(wbuf)),
+        I2CMsg(0x47, I2C_M_RD, 1, ctypes.addressof(rbuf)),
+    )
+    data = I2CRdwrData(msgs, 2)
+    fcntl.ioctl(fd, I2C_RDWR, data)
+    print((rbuf[0] >> 4) & 3)
+finally:
+    os.close(fd)
+PY
+)"
+fi
+
+case "$CC_MODE" in
+	3)
+		IIN=2000000
+		ICHG=2048000
+		;;
+	1)
+		IIN=1500000
+		ICHG=1536000
+		;;
+	*)
+		IIN=1500000
+		ICHG=1536000
+		;;
+esac
+
+write_attr "$PSY/input_current_limit" "$IIN"
+write_attr "$PSY/constant_charge_current" "$ICHG"
+exit 0

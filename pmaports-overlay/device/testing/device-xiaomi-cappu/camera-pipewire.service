@@ -1,0 +1,12 @@
+[Unit]
+Description=PipeWire for cameras only (audio stays on PulseAudio)
+Before=xdg-desktop-portal.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/pipewire
+Restart=on-failure
+Slice=session.slice
+
+[Install]
+WantedBy=default.target

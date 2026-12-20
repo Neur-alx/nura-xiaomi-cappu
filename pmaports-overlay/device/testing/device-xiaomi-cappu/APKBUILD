@@ -1,0 +1,193 @@
+# Reference: <https://postmarketos.org/devicepkg>
+maintainer="Alex Novak <neur-alx@agentmail.to>"
+pkgname=device-xiaomi-cappu
+pkgdesc="Xiaomi Mi Pad 3 (cappu)"
+pkgver=1
+pkgrel=0
+url="https://postmarketos.org"
+license="MIT"
+arch="aarch64"
+options="!check !archcheck"
+depends="
+	alsa-ucm-conf
+	alsa-utils
+	android-tools
+	bluez
+	firmware-powervr-gx6250
+	firmware-xiaomi-cappu
+	linux-firmware-mediatek
+	linux-xiaomi-cappu
+	mesa-dri-gallium
+	mesa-vulkan-imagination
+	wireplumber
+	snapshot
+	pipewire-spa-libcamera
+	pipewire
+	libcamera-tools
+	libcamera-ipa
+	libcamera-gstreamer
+	libcamera
+	gst-plugin-pipewire
+	networkmanager
+	postmarketos-base
+	wpa_supplicant
+"
+makedepends="build-base devicepkg-dev"
+source="
+	deviceinfo
+	kernel-cmdline.conf
+	modules-initfs
+	90-xiaomi-cappu.conf
+	90-xiaomi-cappu.sh
+	greetd-90-xiaomi-cappu.conf
+	powervr-bigstack.c
+	61-sensor-xiaomi-cappu.hwdb
+	00-no-lockscreen
+	01-cappu-touchkeys
+	phoc.ini
+	mtk-rt5659.conf
+	HiFi.conf
+	cappu-button-backlight
+	cappu-button-backlight.service
+	cappu-charger-init
+	cappu-charger-guard.service
+	cappu-charger-guard.timer
+	90-xiaomi-cappu-charger.rules
+	90-xiaomi-cappu-pulse.conf
+	libcamera-configuration.yaml
+	90-camera-only.conf
+	camera-pipewire.service
+	camera-wireplumber.service
+	s5k3l8.yaml
+	sshd.pam
+"
+
+build() {
+	devicepkg_build $startdir $pkgname
+	$CC $CFLAGS -shared -fPIC "$srcdir/powervr-bigstack.c" \
+		-o "$srcdir/libpowervr-bigstack.so" -ldl -lpthread
+}
+
+package() {
+	devicepkg_package $startdir $pkgname
+
+	install -Dm755 "$srcdir/libpowervr-bigstack.so" \
+		"$pkgdir/usr/lib/libpowervr-bigstack.so"
+
+	install -Dm644 "$srcdir/90-xiaomi-cappu.conf" \
+		"$pkgdir/etc/environment.d/90-xiaomi-cappu.conf"
+
+	install -Dm644 "$srcdir/90-xiaomi-cappu.sh" \
+		"$pkgdir/etc/profile.d/90-xiaomi-cappu.sh"
+
+	install -Dm644 "$srcdir/greetd-90-xiaomi-cappu.conf" \
+		"$pkgdir/etc/systemd/system/greetd.service.d/90-xiaomi-cappu.conf"
+
+	install -Dm644 "$srcdir/61-sensor-xiaomi-cappu.hwdb" \
+		"$pkgdir/etc/udev/hwdb.d/61-sensor-xiaomi-cappu.hwdb"
+
+	install -Dm644 "$srcdir/00-no-lockscreen" \
+		"$pkgdir/etc/dconf/db/local.d/00-no-lockscreen"
+
+	install -Dm644 "$srcdir/01-cappu-touchkeys" \
+		"$pkgdir/etc/dconf/db/local.d/01-cappu-touchkeys"
+
+	install -Dm755 "$srcdir/cappu-button-backlight" \
+		"$pkgdir/usr/libexec/cappu-button-backlight"
+
+	install -Dm644 "$srcdir/cappu-button-backlight.service" \
+		"$pkgdir/usr/lib/systemd/system/cappu-button-backlight.service"
+
+	mkdir -p "$pkgdir/etc/systemd/system/multi-user.target.wants"
+	ln -s /usr/lib/systemd/system/cappu-button-backlight.service \
+		"$pkgdir/etc/systemd/system/multi-user.target.wants/cappu-button-backlight.service"
+
+	install -Dm644 "$srcdir/phoc.ini" \
+		"$pkgdir/etc/phosh/phoc.ini"
+
+	install -Dm644 "$srcdir/mtk-rt5659.conf" \
+		"$pkgdir/usr/share/alsa/ucm2/conf.d/mtk-rt5659/mtk-rt5659.conf"
+
+	install -Dm644 "$srcdir/HiFi.conf" \
+		"$pkgdir/usr/share/alsa/ucm2/conf.d/mtk-rt5659/HiFi.conf"
+
+	install -Dm755 "$srcdir/cappu-charger-init" \
+		"$pkgdir/usr/libexec/cappu-charger-init"
+
+	install -Dm644 "$srcdir/cappu-charger-guard.service" \
+		"$pkgdir/usr/lib/systemd/system/cappu-charger-guard.service"
+
+	install -Dm644 "$srcdir/cappu-charger-guard.timer" \
+		"$pkgdir/usr/lib/systemd/system/cappu-charger-guard.timer"
+
+	mkdir -p "$pkgdir/etc/systemd/system/timers.target.wants"
+	ln -s /usr/lib/systemd/system/cappu-charger-guard.timer \
+		"$pkgdir/etc/systemd/system/timers.target.wants/cappu-charger-guard.timer"
+
+	install -Dm644 "$srcdir/90-xiaomi-cappu-charger.rules" \
+		"$pkgdir/etc/udev/rules.d/90-xiaomi-cappu-charger.rules"
+
+	install -Dm644 "$srcdir/90-xiaomi-cappu-pulse.conf" \
+		"$pkgdir/etc/pulse/daemon.conf.d/90-xiaomi-cappu.conf"
+
+	install -Dm644 "$srcdir/libcamera-configuration.yaml" \
+		"$pkgdir/etc/libcamera/configuration.yaml"
+
+	install -Dm644 "$srcdir/90-camera-only.conf" \
+		"$pkgdir/etc/wireplumber/wireplumber.conf.d/90-camera-only.conf"
+
+	install -Dm644 "$srcdir/camera-pipewire.service" \
+		"$pkgdir/usr/lib/systemd/user/camera-pipewire.service"
+
+	install -Dm644 "$srcdir/camera-wireplumber.service" \
+		"$pkgdir/usr/lib/systemd/user/camera-wireplumber.service"
+
+	install -Dm644 "$srcdir/s5k3l8.yaml" \
+		"$pkgdir/usr/share/libcamera/ipa/softisp/s5k3l8.yaml"
+
+	install -Dm644 "$srcdir/sshd.pam" \
+		"$pkgdir/etc/pam.d/sshd"
+
+	mkdir -p "$pkgdir/etc/systemd/user/default.target.wants" \
+		"$pkgdir/etc/systemd/user/camera-pipewire.service.wants"
+	ln -s /usr/lib/systemd/user/camera-pipewire.service \
+		"$pkgdir/etc/systemd/user/default.target.wants/camera-pipewire.service"
+	ln -s /usr/lib/systemd/user/camera-wireplumber.service \
+		"$pkgdir/etc/systemd/user/camera-pipewire.service.wants/camera-wireplumber.service"
+
+	# Mask stock PipeWire/WirePlumber user units (audio runs on PulseAudio + UCM2;
+	# cameras run via dedicated camera-pipewire/camera-wireplumber units above)
+	# and clampazzo (CONFIG_UCLAMP_TASK disabled, phoc runs in session scope)
+	mkdir -p "$pkgdir/etc/systemd/user"
+	for unit in pipewire.service pipewire.socket pipewire-pulse.socket wireplumber.service clampazzo.path clampazzo.service; do
+		ln -s /dev/null "$pkgdir/etc/systemd/user/$unit"
+	done
+}
+sha512sums="
+0b26389465187629b46c639a7c4828bc17a3b2c0602bf583f127d32535d690b9a2326172694657628ac7eb54fc6cd0f7667875308f36180bea4b2dafda9172cd  deviceinfo
+ce8748ab1850b2a35e4dbb53c4175c767110ce83575365f5b40f57fe5d5fac6416eef859aef1c001a124f23341802df08e2bd48f1313b56e361f01e8a6aa1392  kernel-cmdline.conf
+4052f0a63cf6b1fd41de9735a0e85b9953ecb9522e4e29c845674dde97f9b17e60ab05ccb556bd838c6923f3a6bcf0ca30d881c774573f31d7be9d2e46db809a  modules-initfs
+c58659b49c66df713f48c83f82087c6c11d3a723899bfcef910d9ce08cbc180d96b7151687a75adc4461e4e3538781ffc51bcb028716d1c7cc5ad30aa339f202  90-xiaomi-cappu.conf
+59201b107f581a208bf2a497868909ca52fc129386433ef41c9392a48197ba2e186892c19eb4675719d2aee73efed4d18e1aca2dc0d4f6503d506e99f6f25a18  90-xiaomi-cappu.sh
+e9586a2144bc9e0b6c74aa2c3a4d336803e28b5b88de88502b170aa4ba7c5b70165bb6518425ec5d3feb60e7b8885c7b889f6adf885debc1976a2f4b6dac7714  greetd-90-xiaomi-cappu.conf
+03452d35b046f6ea0ae76571d13575972c9aa1045c0b0589acce1dfff14268cea4e3175394e665494312978aa5dc8b2041db94bb3d8c8df9977c613da426f65b  powervr-bigstack.c
+ddda4a8216eab9829e73bf3b001c6735fbec5b653f2e483c8599c13ba7e7ba317c335f437db73390bddc1ef0dba1e15fb0b2177ba19eb593fbee7056907f562b  61-sensor-xiaomi-cappu.hwdb
+5ef24b42425acc408b0202c025f4791e58c8654ed21eba5be202031a614a86fcdc4b142715b7147383cf7162ffd9158d8c4ca4729ab6a4c7b56e2d65623ecf98  00-no-lockscreen
+592ec2fee4abab18039691a59970d131efd5e120b4730b052b30f6a62df82b3be56645e666e1b0a5ed68c808379fcfd84a968443721c2d60f1479a6f05863433  phoc.ini
+33ceaa033a195f3f4c87c8558c821c053f05d7cc08dcab5444b8f4762fc07ed24689bc7b03d75303fecc29c63049b3071f8cf0faa543472fbdab2aa1d08fef6b  mtk-rt5659.conf
+3d10e168feb5a4540f32bcbb9dfd9dd4eedd99ea9417e49a63d73b0c2ff6aaa73f8125ad448454f7a73a432da2428709f4d9e7d172ed30dc95ee31baf8072556  HiFi.conf
+b5f9bbf187379ecbbdf07debe8c4d0151a0848a377d0f75b51c649ab063545768b77171510241726c556ea2645f516345cdeeb43c9d7d0c44558fe1b53d0e985  cappu-charger-init
+957ad386e91f8f17eff4863d38d4cbe3721bc40a1d86c70b136b730be09e0da0effdefa3553beaba919dfd5aef1d884740d78b1e4cb1688d42bf6209129d4f80  cappu-charger-guard.service
+f166398259d9f37de79452637cdc3b4a77c6a0a59d6499b0f44a3922c3cc6b29f8516b7438d84fd8e8159d8444d9e8b065cc4b0e6f308edfbc036dae60d2d0e6  cappu-charger-guard.timer
+df321599f6f3ece43c3b5bc2d0c72cda9462e7e485f8830513416b82dbc2fba606509dbe19cc42c2b83f32920f5d51892491b2987145815e5da37ee984a69650  90-xiaomi-cappu-charger.rules
+8d098fc8b88d9a9c638599c9ad8caaca6cd7fec00f7a08f9359cfba9925fdc460e89edaf5f9a88d8f3d81ff896c013595426e2c8da9e2e0cab95c97c0d702ebf  90-xiaomi-cappu-pulse.conf
+319ba63f8030adf682ff3c2bc8c17e40a86a7449399ff550fc1eb931a93ef3a38dae502e619c0d77881e68e8aef3e58a6ee0b09ae29146f2273527de1e53319f  libcamera-configuration.yaml
+82e493cd5ca3f4815f505b89c1b56cdd09eb91c9c388cc63b3b64da45876160145252d2e3c932980c977d2be7690427334150db3068e85e5343dbd487ebe161d  90-camera-only.conf
+a067e59144bfe5fb33f58ceacb4ddabbc6cc75003a6ec33375ebd4c7f2a12cd4e83a162b2124c213236939f6ec637a5f07adb1b9d37516472eff6bc0b15e8dae  camera-pipewire.service
+69caf2c55e1a4794ebadac18e3ba803c7a30f143b43002ed15674361e13179c1b1851a92a3c893bebf8972b60a75e17038435d1819ea049a18d1c546741ce01b  camera-wireplumber.service
+7279c72c81679b8ec239d8ead9b1a24933e524cc5944ed343afc7182c2ce72ba08fc140b52d00842bd05297ffe6c284aef96ace6b70562df76bf6579c4498f67  s5k3l8.yaml
+95ee1f08f7ce9433d475cc94e0ece818cf0c7d7f90cb2aab37f970b2883d01cae814eb7625c2ecaac657aca73f7fead838b9e0afefb235301e5ab436d955faf7  sshd.pam
+0c96c33f804d7f57dca0bf30627890017ea137bfa5ffa34c4ed77df2e86eddef62d3ba6c957ab4fbe2deef6ae7395a69e2a7c3c65cba292d1f64599ebae13b6f  01-cappu-touchkeys
+281c35d164168f5259f7c813628ff5999bc46ae37776bab731ed32b6eda86c14c4b7ac8481ad7ea66339143da1898c278a32a1c26178d735af360140f63e614d  cappu-button-backlight
+60e88970c00dd6893401c2848a2f41e399b6f9f23e0d759ebe250248509a2f38677cf5342885164ba06a33af4d5164557e94945e26af0ab77ed471c1ec3db80c  cappu-button-backlight.service
+"

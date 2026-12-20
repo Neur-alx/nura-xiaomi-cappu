@@ -1,0 +1,12 @@
+[Unit]
+Description=Xiaomi Mi Pad 3 display-linked capacitive button backlight
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/cappu-button-backlight
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,12 @@
+[mobi/phosh/shell/lockscreen]
+require-unlock=false
+
+[org/gnome/desktop/screensaver]
+lock-enabled=false
+idle-activation-enabled=false
+
+[org/gnome/desktop/lockdown]
+disable-lock-screen=false
+
+[org/gnome/desktop/session]
+idle-delay=uint32 0
