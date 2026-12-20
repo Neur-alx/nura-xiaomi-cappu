@@ -1,0 +1,62 @@
+From 767221d6e848706b443e3cc5e6c8e7d9693a5739 Mon Sep 17 00:00:00 2001
+From: Todd Chamberlain <todd.r.chamberlain@gmail.com>
+Date: Sun, 22 Nov 2026 19:30:34 -0600
+Subject: [PATCH] drm/mediatek: dsi: request the interrupt before registering
+ the host
+
+mipi_dsi_host_register() adds the panel device, and a built-in panel
+driver probes right there. If every other component of the display is
+already bound, the panel's attach completes the component master, the DRM
+device binds and the first modeset runs, panel commands included, all
+before mipi_dsi_host_register() returns and devm_request_irq() is
+reached.
+
+Every command of that modeset then waits two seconds for an interrupt
+nobody handles and fails with -ETIME, although the hardware has finished
+it; the pending interrupt is delivered the moment probe requests it.
+
+Request the interrupt and fill in the bridge fields first, and register
+the host last.
+---
+ drivers/gpu/drm/mediatek/mtk_dsi.c | 18 +++++++++++-------
+ 1 file changed, 11 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/gpu/drm/mediatek/mtk_dsi.c b/drivers/gpu/drm/mediatek/mtk_dsi.c
+index 184f948fb..0909c50a7 100644
+--- a/drivers/gpu/drm/mediatek/mtk_dsi.c
++++ b/drivers/gpu/drm/mediatek/mtk_dsi.c
+@@ -1257,20 +1257,24 @@ static int mtk_dsi_probe(struct platform_device *pdev)
+ 
+ 	platform_set_drvdata(pdev, dsi);
+ 
+-	ret = mipi_dsi_host_register(&dsi->host);
+-	if (ret < 0)
+-		return dev_err_probe(dev, ret, "Failed to register DSI host\n");
+-
+ 	ret = devm_request_irq(&pdev->dev, irq_num, mtk_dsi_irq,
+ 			       IRQF_TRIGGER_NONE, dev_name(&pdev->dev), dsi);
+-	if (ret) {
+-		mipi_dsi_host_unregister(&dsi->host);
++	if (ret)
+ 		return dev_err_probe(&pdev->dev, ret, "Failed to request DSI irq\n");
+-	}
+ 
+ 	dsi->bridge.of_node = dev->of_node;
+ 	dsi->bridge.type = DRM_MODE_CONNECTOR_DSI;
+ 
++	/*
++	 * Last: registering the host probes the panel, and if every other component
++	 * is already there, the panel's attach binds the DRM device and runs the
++	 * first modeset, panel commands included, before this call returns. Those
++	 * commands wait for the interrupt requested above.
++	 */
++	ret = mipi_dsi_host_register(&dsi->host);
++	if (ret < 0)
++		return dev_err_probe(dev, ret, "Failed to register DSI host\n");
++
+ 	return 0;
+ }
+ 
+-- 
+2.56.1
+

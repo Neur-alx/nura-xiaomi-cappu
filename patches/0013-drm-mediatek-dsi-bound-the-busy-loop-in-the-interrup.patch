@@ -1,0 +1,44 @@
+From 8b3cc8b2acee5c7fa9ef3e4f08fd1d17591639cc Mon Sep 17 00:00:00 2001
+From: Todd Chamberlain <todd.r.chamberlain@gmail.com>
+Date: Sun, 22 Nov 2026 19:30:33 -0600
+Subject: [PATCH] drm/mediatek: dsi: bound the busy loop in the interrupt
+ handler
+
+The handler acknowledges with RACK until the engine reports not busy. In
+video mode the engine is busy for as long as the stream runs, so an
+interrupt that arrives then never leaves the loop: a hard lockup with
+interrupts off on the CPU that took it ("rcu: INFO: rcu_preempt detected
+stalls", the CPU does not answer the backtrace NMI).
+
+That happens when a command or a mode switch times out and video is
+started afterwards with the status bit still pending. Give the loop a
+limit.
+---
+ drivers/gpu/drm/mediatek/mtk_dsi.c | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/mediatek/mtk_dsi.c b/drivers/gpu/drm/mediatek/mtk_dsi.c
+index f82506e10..184f948fb 100644
+--- a/drivers/gpu/drm/mediatek/mtk_dsi.c
++++ b/drivers/gpu/drm/mediatek/mtk_dsi.c
+@@ -649,10 +649,16 @@ static irqreturn_t mtk_dsi_irq(int irq, void *dev_id)
+ 	status = readl(dsi->regs + DSI_INTSTA) & flag;
+ 
+ 	if (status) {
++		/*
++		 * Bounded: an engine that stays busy (video mode running) must not
++		 * turn this into an endless loop with interrupts off.
++		 */
++		unsigned int tries = 10000;
++
+ 		do {
+ 			mtk_dsi_mask(dsi, DSI_RACK, RACK, RACK);
+ 			tmp = readl(dsi->regs + DSI_INTSTA);
+-		} while (tmp & DSI_BUSY);
++		} while ((tmp & DSI_BUSY) && --tries);
+ 
+ 		mtk_dsi_mask(dsi, DSI_INTSTA, status, 0);
+ 		mtk_dsi_irq_data_set(dsi, status);
+-- 
+2.56.1
+

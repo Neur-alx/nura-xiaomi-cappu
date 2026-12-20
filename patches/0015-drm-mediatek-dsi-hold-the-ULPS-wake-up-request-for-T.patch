@@ -1,0 +1,60 @@
+From 4ee75f83e0272f2e73cf04a3dee6fd3de178829d Mon Sep 17 00:00:00 2001
+From: Todd Chamberlain <todd.r.chamberlain@gmail.com>
+Date: Sun, 22 Nov 2026 19:30:34 -0600
+Subject: [PATCH] drm/mediatek: dsi: hold the ULPS wake-up request for T_WAKEUP
+
+mtk_dsi_clk_ulp_mode_leave() and mtk_dsi_lane0_ulp_mode_leave() set the
+wake-up request and clear it again in the next register write. On an
+MT8176 that does not take lanes out of ULPS: with the clock lane and
+lane 0 put into ULPS by hand, an LP command sent after such a pulse never
+completes (the engine stays busy and CMD_DONE is never raised), while the
+same command goes through at once after a request that is held.
+
+Hold the request for 1.5 to 3 ms; the D-PHY specification asks for 1 ms.
+---
+ drivers/gpu/drm/mediatek/mtk_dsi.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/drivers/gpu/drm/mediatek/mtk_dsi.c b/drivers/gpu/drm/mediatek/mtk_dsi.c
+index 0909c50a7..6a3ce264d 100644
+--- a/drivers/gpu/drm/mediatek/mtk_dsi.c
++++ b/drivers/gpu/drm/mediatek/mtk_dsi.c
+@@ -6,6 +6,7 @@
+ #include <linux/bitfield.h>
+ #include <linux/clk.h>
+ #include <linux/component.h>
++#include <linux/delay.h>
+ #include <linux/iopoll.h>
+ #include <linux/irq.h>
+ #include <linux/of.h>
+@@ -318,10 +319,19 @@ static void mtk_dsi_clk_ulp_mode_enter(struct mtk_dsi *dsi)
+ 	mtk_dsi_mask(dsi, DSI_PHY_LCCON, LC_ULPM_EN, 0);
+ }
+ 
++/*
++ * Leaving ULPS takes the wake-up request held for T_WAKEUP (1 ms in the D-PHY
++ * specification). Dropped at once, as this used to be, lanes of an MT8173-class
++ * controller that really are in ULPS stay there, and an LP command then never
++ * completes: the engine stays busy (reproduced by hand on an MT8176).
++ */
++#define MTK_DSI_ULPS_WAKEUP_US	1500
++
+ static void mtk_dsi_clk_ulp_mode_leave(struct mtk_dsi *dsi)
+ {
+ 	mtk_dsi_mask(dsi, DSI_PHY_LCCON, LC_ULPM_EN, 0);
+ 	mtk_dsi_mask(dsi, DSI_PHY_LCCON, LC_WAKEUP_EN, LC_WAKEUP_EN);
++	usleep_range(MTK_DSI_ULPS_WAKEUP_US, 2 * MTK_DSI_ULPS_WAKEUP_US);
+ 	mtk_dsi_mask(dsi, DSI_PHY_LCCON, LC_WAKEUP_EN, 0);
+ }
+ 
+@@ -335,6 +345,7 @@ static void mtk_dsi_lane0_ulp_mode_leave(struct mtk_dsi *dsi)
+ {
+ 	mtk_dsi_mask(dsi, DSI_PHY_LD0CON, LD0_ULPM_EN, 0);
+ 	mtk_dsi_mask(dsi, DSI_PHY_LD0CON, LD0_WAKEUP_EN, LD0_WAKEUP_EN);
++	usleep_range(MTK_DSI_ULPS_WAKEUP_US, 2 * MTK_DSI_ULPS_WAKEUP_US);
+ 	mtk_dsi_mask(dsi, DSI_PHY_LD0CON, LD0_WAKEUP_EN, 0);
+ }
+ 
+-- 
+2.56.1
+

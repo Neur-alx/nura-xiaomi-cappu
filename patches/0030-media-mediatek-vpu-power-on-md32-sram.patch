@@ -1,0 +1,80 @@
+From: Alex Novak <neur-alx@agentmail.to>
+Date: Sat, 19 Dec 2026 19:08:00 +0100
+Subject: [PATCH] media: mediatek: vpu: power on MD32/VPU SRAM via SPM on MT8173/MT8176
+
+On Xiaomi Mi Pad 3 (MT8176) with stock LK, SPM_MD32_SRAM_CON (0x100062c8)
+is left at 0x00000fff with all MD32/VPU TCM SRAM banks powered down. As a
+result, writes to PTCM (0x10020000) and DTCM (0x10038000) read back as 0
+and vpu_load_firmware() times out with PC executing out of zeroed TCM.
+
+Unlock SPM register writes (SPM_POWERON_CONFIG_SET = (0xb16 << 16) | 1)
+and clear bits [3:0] of SPM_MD32_SRAM_CON via the mediatek,mt8173-scpsys
+syscon before initializing VPU TCM/IPI, matching the stock md32_helper.c
+sequence (spm_poweron_config_set(); spm_md32_sram_con(0xfffffff0);).
+
+Signed-off-by: Alex Novak <neur-alx@agentmail.to>
+---
+ drivers/media/platform/mediatek/vpu/mtk_vpu.c | 21 +++++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+
+diff --git a/drivers/media/platform/mediatek/vpu/mtk_vpu.c b/drivers/media/platform/mediatek/vpu/mtk_vpu.c
+index 111111111111..222222222222 100644
+--- a/drivers/media/platform/mediatek/vpu/mtk_vpu.c
++++ b/drivers/media/platform/mediatek/vpu/mtk_vpu.c
+@@ -8,11 +8,13 @@
+ #include <linux/firmware.h>
+ #include <linux/interrupt.h>
+ #include <linux/iommu.h>
++#include <linux/mfd/syscon.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/of_platform.h>
+ #include <linux/of_reserved_mem.h>
+ #include <linux/platform_device.h>
++#include <linux/regmap.h>
+ #include <linux/sched.h>
+ #include <linux/sizes.h>
+ #include <linux/dma-mapping.h>
+@@ -65,6 +67,11 @@
+ #define VPU_RA_REG		0x0068
+ #define VPU_WDT_REG		0x0084
+ 
++#define SPM_POWERON_CONFIG_SET	0x0000
++#define SPM_REGWR_CFG_KEY	(0x0b16U << 16)
++#define SPM_REGWR_EN		BIT(0)
++#define SPM_MD32_SRAM_CON	0x02c8
++
+ /* vpu inter-processor communication interrupt */
+ #define VPU_IPC_INT		BIT(8)
+ /* vpu idle state */
+@@ -812,6 +819,7 @@
+ {
+ 	struct mtk_vpu *vpu;
+ 	struct device *dev;
++	struct regmap *spm;
+ 	int ret = 0;
+ 
+ 	dev_dbg(&pdev->dev, "initialization\n");
+@@ -861,6 +869,20 @@
+ 		goto workqueue_destroy;
+ 	}
+ 
++	/*
++	 * Stock MT8176 bootloaders leave MD32/VPU TCM SRAM powered down
++	 * (SPM_MD32_SRAM_CON = 0xfff); clear bits [3:0] before TCM access.
++	 */
++	spm = syscon_regmap_lookup_by_compatible("mediatek,mt8173-scpsys");
++	if (!IS_ERR(spm)) {
++		regmap_write(spm, SPM_POWERON_CONFIG_SET,
++			     SPM_REGWR_CFG_KEY | SPM_REGWR_EN);
++		regmap_update_bits(spm, SPM_MD32_SRAM_CON, GENMASK(3, 0), 0);
++	} else {
++		dev_warn(dev, "scpsys regmap unavailable (%ld); assuming VPU SRAM is on\n",
++			 PTR_ERR(spm));
++	}
++
+ 	dev_dbg(dev, "vpu ipi init\n");
+ 	ret = vpu_ipi_init(vpu);
+ 	if (ret) {
+-- 
+2.50.0

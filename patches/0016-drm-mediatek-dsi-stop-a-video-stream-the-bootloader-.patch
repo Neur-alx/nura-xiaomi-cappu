@@ -1,0 +1,101 @@
+From 535e9213fc19ec9fb25f942782d1ee399da02473 Mon Sep 17 00:00:00 2001
+From: Todd Chamberlain <todd.r.chamberlain@gmail.com>
+Date: Sun, 22 Nov 2026 19:30:35 -0600
+Subject: [PATCH] drm/mediatek: dsi: stop a video stream the bootloader left
+ running
+
+A bootloader that shows a splash screen hands over with the DSI engine in
+video mode. mtk_dsi_poweron() resets the engine under that stream. This
+parks the video state machine in the middle of a frame, and neither the
+engine reset nor the block reset from the device tree clears it:
+
+ - the first DCS command sent afterwards never starts: the engine reports
+   busy while its command state machine sits idle, and the command times
+   out;
+ - the stale video mode in DSI_MODE_CTRL makes mtk_dsi_host_transfer()
+   believe a stream is running and wait for a VM_DONE that cannot come.
+
+Stop an inherited stream at bind time the way a stream is always stopped:
+switch to command mode, wait until the engine is idle, then clear the
+start bit. In mtk_dsi_poweron(), clear the start bit and select command
+mode before the engine reset, so the driver always starts from the same
+state.
+
+Found on a Xiaomi Mi Pad 3 (MT8176) with its stock LK.
+---
+ drivers/gpu/drm/mediatek/mtk_dsi.c | 45 ++++++++++++++++++++++++++++++
+ 1 file changed, 45 insertions(+)
+
+diff --git a/drivers/gpu/drm/mediatek/mtk_dsi.c b/drivers/gpu/drm/mediatek/mtk_dsi.c
+index 6a3ce264d..383c18181 100644
+--- a/drivers/gpu/drm/mediatek/mtk_dsi.c
++++ b/drivers/gpu/drm/mediatek/mtk_dsi.c
+@@ -753,6 +753,14 @@ static int mtk_dsi_poweron(struct mtk_dsi *dsi)
+ 		writel(FORCE_COMMIT | BYPASS_SHADOW,
+ 		       dsi->regs + dsi->driver_data->reg_shadow_dbg_off);
+ 
++	/*
++	 * Start idle in command mode whatever was there before: the mode and start
++	 * bits survive the engine reset. (A stream that a bootloader left running
++	 * has been stopped properly at bind time, see
++	 * mtk_dsi_stop_inherited_stream().)
++	 */
++	writel(0, dsi->regs + DSI_START);
++	mtk_dsi_set_cmd_mode(dsi);
+ 	mtk_dsi_reset_engine(dsi);
+ 	mtk_dsi_phy_timconfig(dsi);
+ 
+@@ -979,6 +987,41 @@ unsigned int mtk_dsi_encoder_index(struct device *dev)
+ 	return encoder_index;
+ }
+ 
++/*
++ * A bootloader that shows a splash screen hands over with its video stream running.
++ * Stop it the way a stream is always stopped: command mode first, then wait for the
++ * engine to finish its frame. Clearing the start bit or resetting the engine under a
++ * running stream leaves the video state machine parked mid-frame, and neither the
++ * engine reset nor the block reset clears that: the next command then never starts
++ * (busy, command state idle).
++ */
++static void mtk_dsi_stop_inherited_stream(struct mtk_dsi *dsi)
++{
++	u32 val;
++
++	if (clk_prepare_enable(dsi->engine_clk))
++		return;
++	if (clk_prepare_enable(dsi->digital_clk))
++		goto out_engine;
++
++	if ((readl(dsi->regs + DSI_MODE_CTRL) & MODE) &&
++	    (readl(dsi->regs + DSI_INTSTA) & DSI_BUSY)) {
++		dev_info(dsi->host.dev, "stopping the video stream left running at handover\n");
++
++		mtk_dsi_set_cmd_mode(dsi);
++		if (readl_poll_timeout(dsi->regs + DSI_INTSTA, val, !(val & DSI_BUSY),
++				       100, 100000))
++			dev_warn(dsi->host.dev, "still busy (INTSTA %#x)\n", val);
++
++		writel(0, dsi->regs + DSI_START);
++		writel(0, dsi->regs + DSI_INTSTA);
++	}
++
++	clk_disable_unprepare(dsi->digital_clk);
++out_engine:
++	clk_disable_unprepare(dsi->engine_clk);
++}
++
+ static int mtk_dsi_bind(struct device *dev, struct device *master, void *data)
+ {
+ 	int ret;
+@@ -989,6 +1032,8 @@ static int mtk_dsi_bind(struct device *dev, struct device *master, void *data)
+ 	if (ret)
+ 		return ret;
+ 
++	mtk_dsi_stop_inherited_stream(dsi);
++
+ 	return device_reset_optional(dev);
+ }
+ 
+-- 
+2.56.1
+

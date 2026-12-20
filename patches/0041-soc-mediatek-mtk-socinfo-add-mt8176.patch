@@ -1,0 +1,15 @@
+From: Alex Novak <neur-alx@agentmail.to>
+Subject: [PATCH] soc: mediatek: mtk-socinfo: add MT8176 entry
+
+Signed-off-by: Alex Novak <neur-alx@agentmail.to>
+---
+--- a/drivers/soc/mediatek/mtk-socinfo.c
++++ b/drivers/soc/mediatek/mtk-socinfo.c
+@@ -44,6 +44,7 @@
+ 
+ static struct socinfo_data socinfo_data_table[] = {
+ 	MTK_SOCINFO_ENTRY("MT8173", "MT8173V/AC", "MT8173", 0x6CA20004, 0x10000000),
++	MTK_SOCINFO_ENTRY("MT8176", "MT8176V/A", "MT8176", 0x10A30004, 0x10000000),
+ 	MTK_SOCINFO_ENTRY("MT8183", "MT8183V/AZA", "Kompanio 500", 0x00010043, 0x00000840),
+ 	MTK_SOCINFO_ENTRY("MT8183", "MT8183V/AZA", "Kompanio 500", 0x00010043, 0x00000940),
+ 	MTK_SOCINFO_ENTRY("MT8186", "MT8186GV/AZA", "Kompanio 520", 0x81861001, CELL_NOT_USED),

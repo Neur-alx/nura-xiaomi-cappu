@@ -1,0 +1,93 @@
+From fdb71ff3aba4c113509000edc619907729386342 Mon Sep 17 00:00:00 2001
+From: Ryan Brue <ryanbrue.dev@gmail.com>
+Date: Wed, 23 Sep 2026 23:26:01 -0500
+Subject: [PATCH 6/8] arm64: psci: let a platform power a CPU's domain after
+ CPU_ON
+
+Some firmware starts a core but leaves the power domain it sits in to the
+OS: CPU_ON succeeds and programs the entry point, but the core stays
+unpowered. MediaTek's own MT8173 Android BL31 does this. The power-up can
+only follow CPU_ON, because every dynamic hotplug state runs before
+CPUHP_BP_KICK_AP, so let a platform register one function that
+cpu_psci_cpu_boot() calls once CPU_ON has returned.
+
+The way down needs nothing here: a CPUHP_BP_PREPARE_DYN teardown callback
+already runs after cpu_kill().
+---
+ arch/arm64/kernel/psci.c | 35 ++++++++++++++++++++++++++++++++---
+ include/linux/psci.h     |  8 ++++++++
+ 2 files changed, 40 insertions(+), 3 deletions(-)
+
+diff --git a/arch/arm64/kernel/psci.c b/arch/arm64/kernel/psci.c
+index fabd732d0..af1210122 100644
+--- a/arch/arm64/kernel/psci.c
++++ b/arch/arm64/kernel/psci.c
+@@ -36,14 +36,43 @@ static int __init cpu_psci_cpu_prepare(unsigned int cpu)
+ 	return 0;
+ }
+ 
++/*
++ * Some firmware starts a core but leaves the power domain it lives in to the
++ * OS: CPU_ON succeeds, the entry point is programmed, and the core stays
++ * unpowered. A platform may register the power-up sequence here, to be run
++ * once CPU_ON has returned.
++ *
++ * There is deliberately no hook for the way down. A CPU hotplug teardown
++ * callback in the CPUHP_BP_PREPARE_DYN range already runs on the control CPU
++ * after CPUHP_TEARDOWN_CPU, i.e. after the core is dead, so the platform can
++ * power the domain off from there with no help from this file. Only the
++ * power-up has nowhere to go, because every dynamic hotplug state runs before
++ * CPUHP_BP_KICK_AP and therefore before CPU_ON.
++ */
++static int (*psci_cpu_power_on)(unsigned int cpu) __ro_after_init;
++
++int __init psci_set_cpu_power_on(int (*fn)(unsigned int cpu))
++{
++	if (psci_cpu_power_on)
++		return -EBUSY;
++
++	psci_cpu_power_on = fn;
++
++	return 0;
++}
++
+ static int cpu_psci_cpu_boot(unsigned int cpu)
+ {
+ 	phys_addr_t pa_secondary_entry = __pa_symbol(secondary_entry);
+ 	int err = psci_ops.cpu_on(cpu_logical_map(cpu), pa_secondary_entry);
+-	if (err && err != -EPERM)
+-		pr_err("failed to boot CPU%d (%d)\n", cpu, err);
+ 
+-	return err;
++	if (err) {
++		if (err != -EPERM)
++			pr_err("failed to boot CPU%d (%d)\n", cpu, err);
++		return err;
++	}
++
++	return psci_cpu_power_on ? psci_cpu_power_on(cpu) : 0;
+ }
+ 
+ #ifdef CONFIG_HOTPLUG_CPU
+diff --git a/include/linux/psci.h b/include/linux/psci.h
+index 4ca0060a3..99ab92e36 100644
+--- a/include/linux/psci.h
++++ b/include/linux/psci.h
+@@ -34,6 +34,14 @@ struct psci_operations {
+ 
+ extern struct psci_operations psci_ops;
+ 
++/*
++ * Register a platform sequence to run after a successful PSCI CPU_ON, for
++ * firmware that starts a core but does not power the domain it lives in.
++ * arm64 only; there is no matching call for the way down, which a
++ * CPUHP_BP_PREPARE_DYN teardown callback already covers.
++ */
++int psci_set_cpu_power_on(int (*fn)(unsigned int cpu));
++
+ struct psci_0_1_function_ids {
+ 	u32 cpu_suspend;
+ 	u32 cpu_on;
+-- 
+2.56.1
+

@@ -1,0 +1,746 @@
+From: Ryan Brue <ryanbrue.dev@gmail.com>
+Subject: [PATCH] media: mediatek: vcodec/mdp MT8173 fixes
+
+Combined series from ryanabx/devices/amazon-suez (7 commits):
+- a0b6ee7cb699: media: mediatek: vcodec: Flag the last buffer before a drain
+- 091901b590be: media: mediatek: vcodec: Report the visible rectangle as the compose rect
+- 7b2cd32f5baa: media: mediatek: vcodec: Choose the bitstream buffer size if unset
+- 1bb2c42429e2: media: mediatek: vcodec: Decode H.264 access units on MT8173
+- 7ad70ddc43c9: media: mediatek: mdp: Do not refuse a crop for the other buffer
+- 19d6cc93bd61: media: mediatek: mdp: Round MT21C sources up to whole tiles
+- 8b172341fb83: media: mediatek: mdp: Keep component suppliers powered while streaming
+
+Signed-off-by: Youngjoon Lee <getfeus@gmail.com>
+Signed-off-by: Ryan Brue <ryanbrue.dev@gmail.com>
+---
+diff --git a/drivers/media/platform/mediatek/mdp/Makefile b/drivers/media/platform/mediatek/mdp/Makefile
+--- a/drivers/media/platform/mediatek/mdp/Makefile
++++ b/drivers/media/platform/mediatek/mdp/Makefile
+@@ -1,5 +1,6 @@
+ # SPDX-License-Identifier: GPL-2.0
+ mtk-mdp-y += mtk_mdp_core.o
++mtk-mdp-y += mtk_mdp_pm.o
+ mtk-mdp-y += mtk_mdp_comp.o
+ mtk-mdp-y += mtk_mdp_m2m.o
+ mtk-mdp-y += mtk_mdp_regs.o
+diff --git a/drivers/media/platform/mediatek/mdp/mtk_mdp_comp.h b/drivers/media/platform/mediatek/mdp/mtk_mdp_comp.h
+--- a/drivers/media/platform/mediatek/mdp/mtk_mdp_comp.h
++++ b/drivers/media/platform/mediatek/mdp/mtk_mdp_comp.h
+@@ -42,5 +42,6 @@
+ void mtk_mdp_comp_clock_on(struct device *dev, struct mtk_mdp_comp *comp);
+ void mtk_mdp_comp_clock_off(struct device *dev, struct mtk_mdp_comp *comp);
+ 
++extern struct platform_driver mtk_mdp_pm_component_driver;
+ 
+ #endif /* __MTK_MDP_COMP_H__ */
+diff --git a/drivers/media/platform/mediatek/mdp/mtk_mdp_core.c b/drivers/media/platform/mediatek/mdp/mtk_mdp_core.c
+--- a/drivers/media/platform/mediatek/mdp/mtk_mdp_core.c
++++ b/drivers/media/platform/mediatek/mdp/mtk_mdp_core.c
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include <linux/clk.h>
++#include <linux/component.h>
+ #include <linux/device.h>
+ #include <linux/errno.h>
+ #include <linux/interrupt.h>
+@@ -102,12 +103,50 @@
+ 	list_del(&comp->node);
+ }
+ 
++static int mtk_mdp_compare_component(struct device *dev, void *data)
++{
++	return dev->of_node == data;
++}
++
++static void mtk_mdp_release_component(struct device *dev, void *data)
++{
++	of_node_put(data);
++}
++
++static int mtk_mdp_master_bind(struct device *dev)
++{
++	struct mtk_mdp_dev *mdp = dev_get_drvdata(dev);
++	int ret;
++
++	ret = component_bind_all(dev, mdp);
++	if (ret)
++		return ret;
++	ret = mtk_mdp_register_m2m_device(mdp);
++	if (ret)
++		component_unbind_all(dev, mdp);
++	return ret;
++}
++
++static void mtk_mdp_master_unbind(struct device *dev)
++{
++	struct mtk_mdp_dev *mdp = dev_get_drvdata(dev);
++
++	mtk_mdp_unregister_m2m_device(mdp);
++	component_unbind_all(dev, mdp);
++}
++
++static const struct component_master_ops mtk_mdp_master_ops = {
++	.bind = mtk_mdp_master_bind,
++	.unbind = mtk_mdp_master_unbind,
++};
++
+ static int mtk_mdp_probe(struct platform_device *pdev)
+ {
+ 	struct mtk_mdp_dev *mdp;
+ 	struct device *dev = &pdev->dev;
+ 	struct device_node *node, *parent;
+ 	struct mtk_mdp_comp *comp, *comp_temp;
++	struct component_match *match = NULL;
+ 	int ret = 0;
+ 
+ 	mdp = devm_kzalloc_obj(dev, *mdp);
+@@ -132,6 +171,8 @@
+ 		parent = dev->of_node->parent;
+ 	}
+ 
++	mdp->use_components = parent != dev->of_node;
++
+ 	/* Iterate over sibling MDP function blocks */
+ 	for_each_child_of_node(parent, node) {
+ 		const struct of_device_id *of_id;
+@@ -163,6 +204,26 @@
+ 		}
+ 
+ 		mtk_mdp_register_component(mdp, comp);
++		if (mdp->use_components && node != dev->of_node) {
++			struct device_node *match_node = of_node_get(node);
++
++			component_match_add_release(dev, &match,
++						    mtk_mdp_release_component,
++						    mtk_mdp_compare_component,
++						    match_node);
++			if (IS_ERR(match)) {
++				ret = PTR_ERR(match);
++				/* The failed entry did not consume this reference. */
++				of_node_put(match_node);
++				of_node_put(node);
++				goto err_comp;
++			}
++		}
++	}
++
++	if (mdp->use_components && !match) {
++		ret = -ENODEV;
++		goto err_comp;
+ 	}
+ 
+ 	mdp->job_wq = create_singlethread_workqueue(MTK_MDP_MODULE_NAME);
+@@ -187,12 +248,6 @@
+ 		goto err_dev_register;
+ 	}
+ 
+-	ret = mtk_mdp_register_m2m_device(mdp);
+-	if (ret) {
+-		v4l2_err(&mdp->v4l2_dev, "Failed to init mem2mem device\n");
+-		goto err_m2m_register;
+-	}
+-
+ 	mdp->vpu_dev = vpu_get_plat_device(pdev);
+ 	if (!mdp->vpu_dev) {
+ 		dev_err(&pdev->dev, "Failed to get vpu device\n");
+@@ -216,17 +271,25 @@
+ 	}
+ 
+ 	pm_runtime_enable(dev);
++	if (mdp->use_components)
++		ret = component_master_add_with_match(dev, &mtk_mdp_master_ops,
++						      match);
++	else
++		ret = mtk_mdp_register_m2m_device(mdp);
++	if (ret)
++		goto err_register_components;
+ 	dev_dbg(dev, "mdp-%d registered successfully\n", mdp->id);
+ 
+ 	return 0;
+ 
++err_register_components:
++	pm_runtime_disable(dev);
++	vb2_dma_contig_clear_max_seg_size(dev);
++
+ err_reg_handler:
+ 	platform_device_put(mdp->vpu_dev);
+ 
+ err_vpu_get_dev:
+-	mtk_mdp_unregister_m2m_device(mdp);
+-
+-err_m2m_register:
+ 	v4l2_device_unregister(&mdp->v4l2_dev);
+ 
+ err_dev_register:
+@@ -252,10 +315,13 @@
+ 	struct mtk_mdp_dev *mdp = platform_get_drvdata(pdev);
+ 	struct mtk_mdp_comp *comp, *comp_temp;
+ 
++	if (mdp->use_components)
++		component_master_del(&pdev->dev, &mtk_mdp_master_ops);
++	else
++		mtk_mdp_unregister_m2m_device(mdp);
+ 	pm_runtime_disable(&pdev->dev);
+ 	vb2_dma_contig_clear_max_seg_size(&pdev->dev);
+ 	platform_device_put(mdp->vpu_dev);
+-	mtk_mdp_unregister_m2m_device(mdp);
+ 	v4l2_device_unregister(&mdp->v4l2_dev);
+ 
+ 	destroy_workqueue(mdp->wdt_wq);
+@@ -319,7 +385,25 @@
+ 	}
+ };
+ 
+-module_platform_driver(mtk_mdp_driver);
++static struct platform_driver * const mtk_mdp_drivers[] = {
++	&mtk_mdp_pm_component_driver,
++	&mtk_mdp_driver,
++};
++
++static int __init mtk_mdp_init(void)
++{
++	return platform_register_drivers(mtk_mdp_drivers,
++					 ARRAY_SIZE(mtk_mdp_drivers));
++}
++
++static void __exit mtk_mdp_exit(void)
++{
++	platform_unregister_drivers(mtk_mdp_drivers,
++				    ARRAY_SIZE(mtk_mdp_drivers));
++}
++
++module_init(mtk_mdp_init);
++module_exit(mtk_mdp_exit);
+ 
+ MODULE_AUTHOR("Houlong Wei <houlong.wei@mediatek.com>");
+ MODULE_DESCRIPTION("Mediatek image processor driver");
+diff --git a/drivers/media/platform/mediatek/mdp/mtk_mdp_core.h b/drivers/media/platform/mediatek/mdp/mtk_mdp_core.h
+--- a/drivers/media/platform/mediatek/mdp/mtk_mdp_core.h
++++ b/drivers/media/platform/mediatek/mdp/mtk_mdp_core.h
+@@ -133,6 +133,7 @@
+  * struct mtk_mdp_dev - abstraction for image processor entity
+  * @lock:	the mutex protecting this data structure
+  * @vpulock:	the mutex protecting the communication with VPU
++ * @use_components: use sibling component PM supplier links
+  * @pdev:	pointer to the image processor platform device
+  * @variant:	the IP variant information
+  * @id:		image processor device index (0..MTK_MDP_MAX_DEVS)
+@@ -152,6 +153,7 @@
+ 	struct mutex			lock;
+ 	struct mutex			vpulock;
+ 	struct platform_device		*pdev;
++	bool				use_components;
+ 	struct mtk_mdp_variant		*variant;
+ 	u16				id;
+ 	struct list_head		comp_list;
+diff --git a/drivers/media/platform/mediatek/mdp/mtk_mdp_m2m.c b/drivers/media/platform/mediatek/mdp/mtk_mdp_m2m.c
+--- a/drivers/media/platform/mediatek/mdp/mtk_mdp_m2m.c
++++ b/drivers/media/platform/mediatek/mdp/mtk_mdp_m2m.c
+@@ -38,9 +38,10 @@
+ 	u16 target_rot_en_h;
+ };
+ 
++/* MT21C is laid out in tiles of 16x32 pixels */
+ static struct mtk_mdp_pix_align mtk_mdp_size_align = {
+ 	.org_w			= 16,
+-	.org_h			= 16,
++	.org_h			= 32,
+ 	.target_w		= 2,
+ 	.target_h		= 2,
+ };
+@@ -230,6 +231,15 @@
+ 	org_w = pix_mp->width;
+ 	org_h = pix_mp->height;
+ 
++	/*
++	 * A tiled source covers whole tiles: round up, so that the picture
++	 * is not cut, and leave the visible part to the crop rectangle.
++	 */
++	if (fmt->align && V4L2_TYPE_IS_OUTPUT(f->type)) {
++		pix_mp->width = ALIGN(pix_mp->width, align_w);
++		pix_mp->height = ALIGN(pix_mp->height, align_h);
++	}
++
+ 	mtk_mdp_bound_align_image(&pix_mp->width, min_w, max_w, align_w,
+ 				  &pix_mp->height, min_h, max_h, align_h);
+ 
+@@ -838,7 +848,6 @@
+ 	struct mtk_mdp_ctx *ctx = file_to_ctx(file);
+ 	struct mtk_mdp_frame *frame;
+ 	struct v4l2_rect new_r;
+-	struct mtk_mdp_variant *variant = ctx->mdp_dev->variant;
+ 	int ret;
+ 	bool valid = false;
+ 
+@@ -865,24 +874,12 @@
+ 	else
+ 		frame = &ctx->d_frame;
+ 
+-	/* Check to see if scaling ratio is within supported range */
+-	if (V4L2_TYPE_IS_OUTPUT(s->type))
+-		ret = mtk_mdp_check_scaler_ratio(variant, new_r.width,
+-			new_r.height, ctx->d_frame.crop.width,
+-			ctx->d_frame.crop.height,
+-			ctx->ctrls.rotate->val);
+-	else
+-		ret = mtk_mdp_check_scaler_ratio(variant,
+-			ctx->s_frame.crop.width,
+-			ctx->s_frame.crop.height, new_r.width,
+-			new_r.height, ctx->ctrls.rotate->val);
+-
+-	if (ret) {
+-		dev_info(&ctx->mdp_dev->pdev->dev,
+-			"Out of scaler range");
+-		return -EINVAL;
+-	}
+-
++	/*
++	 * The scaling ratio is not checked here: the other side's size may
++	 * still change, and a client that sets the source crop before the
++	 * destination format would be refused. The firmware refuses an
++	 * unsupported ratio when processing.
++	 */
+ 	s->r = new_r;
+ 	frame->crop = new_r;
+ 
+diff --git a/drivers/media/platform/mediatek/mdp/mtk_mdp_pm.c b/drivers/media/platform/mediatek/mdp/mtk_mdp_pm.c
+new file mode 100644
+--- /dev/null
++++ b/drivers/media/platform/mediatek/mdp/mtk_mdp_pm.c
+@@ -0,0 +1,81 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Keep the DMA component suppliers powered for the master runtime lifetime. */
++#include <linux/component.h>
++#include <linux/device.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
++#include <linux/slab.h>
++
++struct mtk_mdp_pm_component {
++	struct device_link *link;
++};
++
++static int mtk_mdp_pm_bind(struct device *dev, struct device *master, void *data)
++{
++	struct mtk_mdp_pm_component *comp = dev_get_drvdata(dev);
++
++	/* The component already has its IOMMU/LARB runtime-PM supplier link. */
++	comp->link = device_link_add(master, dev,
++				     DL_FLAG_PM_RUNTIME | DL_FLAG_STATELESS);
++	return comp->link ? 0 : -ENOMEM;
++}
++
++static void mtk_mdp_pm_unbind(struct device *dev, struct device *master,
++			      void *data)
++{
++	struct mtk_mdp_pm_component *comp = dev_get_drvdata(dev);
++
++	device_link_del(comp->link);
++	comp->link = NULL;
++}
++
++static const struct component_ops mtk_mdp_pm_component_ops = {
++	.bind = mtk_mdp_pm_bind,
++	.unbind = mtk_mdp_pm_unbind,
++};
++
++static int mtk_mdp_pm_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct mtk_mdp_pm_component *comp;
++	int ret;
++
++	/* RDMA0 is the master; it must not become its own supplier. */
++	if (of_property_present(dev->of_node, "mediatek,vpu"))
++		return -ENODEV;
++	comp = devm_kzalloc(dev, sizeof(*comp), GFP_KERNEL);
++	if (!comp)
++		return -ENOMEM;
++	platform_set_drvdata(pdev, comp);
++	pm_runtime_enable(dev);
++	ret = component_add(dev, &mtk_mdp_pm_component_ops);
++	if (ret)
++		pm_runtime_disable(dev);
++	return ret;
++}
++
++static void mtk_mdp_pm_remove(struct platform_device *pdev)
++{
++	component_del(&pdev->dev, &mtk_mdp_pm_component_ops);
++	pm_runtime_disable(&pdev->dev);
++}
++
++static const struct of_device_id mtk_mdp_pm_of_match[] = {
++	{ .compatible = "mediatek,mt8173-mdp-rdma" },
++	{ .compatible = "mediatek,mt8173-mdp-rsz" },
++	{ .compatible = "mediatek,mt8173-mdp-wdma" },
++	{ .compatible = "mediatek,mt8173-mdp-wrot" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, mtk_mdp_pm_of_match);
++
++struct platform_driver mtk_mdp_pm_component_driver = {
++	.probe = mtk_mdp_pm_probe,
++	.remove = mtk_mdp_pm_remove,
++	.driver = {
++		.name = "mtk-mdp-pm-component",
++		.of_match_table = mtk_mdp_pm_of_match,
++	},
++};
+diff --git a/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec.c b/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec.c
+--- a/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec.c
++++ b/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec.c
+@@ -5,6 +5,7 @@
+  *         Tiffany Lin <tiffany.lin@mediatek.com>
+  */
+ 
++#include <linux/sizes.h>
+ #include <media/v4l2-event.h>
+ #include <media/v4l2-mem2mem.h>
+ #include <media/videobuf2-dma-contig.h>
+@@ -382,10 +383,11 @@
+ 		fmt = mtk_vdec_find_format(f, dec_pdata);
+ 	}
+ 
+-	if (pix_fmt_mp->plane_fmt[0].sizeimage == 0) {
+-		mtk_v4l2_vdec_err(ctx, "sizeimage of output format must be given");
+-		return -EINVAL;
+-	}
++	/* The client may leave the size of the bitstream buffers to us */
++	if (pix_fmt_mp->plane_fmt[0].sizeimage == 0)
++		pix_fmt_mp->plane_fmt[0].sizeimage =
++			max_t(u32, SZ_1M,
++			      pix_fmt_mp->width * pix_fmt_mp->height * 3 / 4);
+ 
+ 	return vidioc_try_fmt(ctx, f, fmt);
+ }
+@@ -403,6 +405,13 @@
+ 
+ 	switch (s->target) {
+ 	case V4L2_SEL_TGT_COMPOSE_DEFAULT:
++		/*
++		 * The visible rectangle (dev-decoder.rst), which for H.264 is
++		 * the stream's cropping rectangle and not the picture size the
++		 * firmware reports, which is a whole number of macroblocks.
++		 */
++		if (!vdec_if_get_param(ctx, GET_PARAM_CROP_INFO, &s->r))
++			break;
+ 		s->r.left = 0;
+ 		s->r.top = 0;
+ 		s->r.width = ctx->picinfo.pic_w;
+@@ -891,6 +900,8 @@
+ 		return;
+ 	}
+ 
++	ctx->last_buf_pending = false;
++
+ 	if (ctx->state >= MTK_STATE_HEADER) {
+ 
+ 		/* Until STREAMOFF is called on the CAPTURE queue
+diff --git a/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec_drv.h b/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec_drv.h
+--- a/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec_drv.h
++++ b/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec_drv.h
+@@ -170,6 +170,8 @@
+  * @empty_flush_buf: a fake size-0 capture buffer that indicates flush. Used
+  *		     for stateful decoder.
+  * @is_flushing: set to true if flushing is in progress.
++ * @last_buf_pending: return the next CAPTURE buffer queued as the LAST one
++ *                    (a resolution change found no buffer to flag).
+  *
+  * @current_codec: current set input codec, in V4L2 pixel format
+  * @capture_fourcc: capture queue type in V4L2 pixel format
+@@ -216,6 +218,7 @@
+ 	struct vdec_pic_info last_decoded_picinfo;
+ 	struct v4l2_m2m_buffer empty_flush_buf;
+ 	bool is_flushing;
++	bool last_buf_pending;
+ 
+ 	u32 current_codec;
+ 	u32 capture_fourcc;
+diff --git a/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec_stateful.c b/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec_stateful.c
+--- a/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec_stateful.c
++++ b/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec_stateful.c
+@@ -208,6 +208,34 @@
+ 	return 0;
+ }
+ 
++/*
++ * Return an empty CAPTURE buffer flagged LAST: the end of the frames decoded
++ * before a resolution change. Without it a client following
++ * dev-decoder.rst waits for it forever and never reallocates.
++ */
++static void mtk_vdec_return_last_buf(struct mtk_vcodec_dec_ctx *ctx)
++{
++	struct vb2_v4l2_buffer *dst_buf;
++	struct mtk_video_dec_buf *dst_buf_info;
++	unsigned int i;
++
++	dst_buf = v4l2_m2m_dst_buf_remove(ctx->m2m_ctx);
++	if (!dst_buf) {
++		ctx->last_buf_pending = true;
++		return;
++	}
++
++	dst_buf_info = container_of(dst_buf, struct mtk_video_dec_buf, m2m_buf.vb);
++	mutex_lock(&ctx->lock);
++	dst_buf_info->used = false;
++	mutex_unlock(&ctx->lock);
++
++	for (i = 0; i < dst_buf->vb2_buf.num_planes; i++)
++		vb2_set_plane_payload(&dst_buf->vb2_buf, i, 0);
++	dst_buf->flags |= V4L2_BUF_FLAG_LAST;
++	v4l2_m2m_buf_done(dst_buf, VB2_BUF_STATE_DONE);
++}
++
+ static void mtk_vdec_update_fmt(struct mtk_vcodec_dec_ctx *ctx,
+ 				unsigned int pixelformat)
+ {
+@@ -403,9 +431,12 @@
+ 		 * before the resolution change point ready to be
+ 		 * dequeued on the CAPTURE queue, the driver sends a
+ 		 * V4L2_EVENT_SOURCE_CHANGE event for source change
+-		 * type V4L2_EVENT_SRC_CH_RESOLUTION
++		 * type V4L2_EVENT_SRC_CH_RESOLUTION, then returns the
++		 * LAST buffer, so a client that sees LAST finds the
++		 * event already queued.
+ 		 */
+ 		mtk_vdec_queue_res_chg_event(ctx);
++		mtk_vdec_return_last_buf(ctx);
+ 	}
+ 	v4l2_m2m_job_finish(dev->m2m_dev_dec, ctx->m2m_ctx);
+ }
+@@ -433,6 +464,17 @@
+ 		buf = container_of(vb2_v4l2, struct mtk_video_dec_buf,
+ 				   m2m_buf.vb);
+ 		mutex_lock(&ctx->lock);
++		if (ctx->last_buf_pending && !buf->used) {
++			unsigned int i;
++
++			ctx->last_buf_pending = false;
++			mutex_unlock(&ctx->lock);
++			for (i = 0; i < vb->num_planes; i++)
++				vb2_set_plane_payload(vb, i, 0);
++			vb2_v4l2->flags |= V4L2_BUF_FLAG_LAST;
++			vb2_buffer_done(vb, VB2_BUF_STATE_DONE);
++			return;
++		}
+ 		if (!buf->used) {
+ 			v4l2_m2m_buf_queue(ctx->m2m_ctx, vb2_v4l2);
+ 			buf->queued_in_vb2 = true;
+diff --git a/drivers/media/platform/mediatek/vcodec/decoder/vdec/vdec_h264_if.c b/drivers/media/platform/mediatek/vcodec/decoder/vdec/vdec_h264_if.c
+--- a/drivers/media/platform/mediatek/vcodec/decoder/vdec/vdec_h264_if.c
++++ b/drivers/media/platform/mediatek/vcodec/decoder/vdec/vdec_h264_if.c
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include <linux/module.h>
++#include <linux/sizes.h>
+ #include <linux/slab.h>
+ 
+ #include "../vdec_drv_if.h"
+@@ -15,6 +16,7 @@
+ 
+ #define NAL_NON_IDR_SLICE			0x01
+ #define NAL_IDR_SLICE				0x05
++#define NAL_H264_SPS				0x07
+ #define NAL_H264_PPS				0x08
+ #define NAL_TYPE(value)				((value) & 0x1F)
+ 
+@@ -126,6 +128,8 @@
+ 	unsigned int num_nalu;
+ 	struct mtk_vcodec_dec_ctx *ctx;
+ 	struct mtk_vcodec_mem pred_buf;
++	struct mtk_vcodec_mem param_buf;
++	struct mtk_vcodec_mem slice_buf;
+ 	struct mtk_vcodec_mem mv_buf[H264_MAX_FB_NUM];
+ 	struct vdec_vpu_inst vpu;
+ 	struct vdec_h264_vsi *vsi;
+@@ -309,6 +313,10 @@
+ 
+ 	vpu_dec_deinit(&inst->vpu);
+ 	free_prediction_buf(inst);
++	if (inst->param_buf.va)
++		mtk_vcodec_mem_free(inst->ctx, &inst->param_buf);
++	if (inst->slice_buf.va)
++		mtk_vcodec_mem_free(inst->ctx, &inst->slice_buf);
+ 	free_mv_buf(inst);
+ 
+ 	kfree(inst);
+@@ -326,10 +334,10 @@
+ 	return -1;
+ }
+ 
+-static int vdec_h264_decode(void *h_vdec, struct mtk_vcodec_mem *bs,
+-			    struct vdec_fb *fb, bool *res_chg)
++static int vdec_h264_decode_nal(struct vdec_h264_inst *inst,
++				struct mtk_vcodec_mem *bs,
++				struct vdec_fb *fb, bool *res_chg)
+ {
+-	struct vdec_h264_inst *inst = (struct vdec_h264_inst *)h_vdec;
+ 	struct vdec_vpu_inst *vpu = &inst->vpu;
+ 	int nal_start_idx = 0;
+ 	int err = 0;
+@@ -345,10 +353,6 @@
+ 	mtk_vdec_debug(inst->ctx, "+ [%d] FB y_dma=%llx c_dma=%llx va=%p",
+ 		       ++inst->num_nalu, y_fb_dma, c_fb_dma, fb);
+ 
+-	/* bs NULL means flush decoder */
+-	if (bs == NULL)
+-		return vpu_dec_reset(vpu);
+-
+ 	buf = (unsigned char *)bs->va;
+ 	buf_sz = bs->size;
+ 	nal_start_idx = find_start_code(buf, buf_sz);
+@@ -422,6 +426,149 @@
+ 	return err;
+ }
+ 
++/* Offset of the next start code (00 00 01) at or after @from, or @size */
++static size_t next_start_code(const unsigned char *buf, size_t from,
++			      size_t size)
++{
++	size_t i;
++
++	for (i = from; i + 3 <= size; i++)
++		if (buf[i] == 0 && buf[i + 1] == 0 && buf[i + 2] == 1)
++			return i;
++
++	return size;
++}
++
++/*
++ * The decoder starts reading at the bitstream address rounded down to 16
++ * bytes and decodes from the first start code it finds there. A unit
++ * whose start code has another one in front of it within that window
++ * has to be copied to a buffer of its own; so do the parameter sets,
++ * which the firmware parses the same way.
++ */
++#define BS_ALIGN	16
++
++static bool vdec_h264_needs_copy(const unsigned char *buf, size_t start)
++{
++	return next_start_code(buf, round_down(start, BS_ALIGN), start + 2) < start;
++}
++
++static int vdec_h264_copy_nal(struct vdec_h264_inst *inst,
++			      struct mtk_vcodec_mem *dst,
++			      struct mtk_vcodec_mem *nal)
++{
++	if (dst->size < nal->size) {
++		if (dst->va)
++			mtk_vcodec_mem_free(inst->ctx, dst);
++		dst->size = round_up(nal->size, SZ_4K);
++		if (mtk_vcodec_mem_alloc(inst->ctx, dst)) {
++			dst->size = 0;
++			return -ENOMEM;
++		}
++	}
++
++	memcpy(dst->va, nal->va, nal->size);
++	nal->va = dst->va;
++	nal->dma_addr = dst->dma_addr;
++	return 0;
++}
++
++/*
++ * The firmware takes one NAL unit per call, while the stateful decoder
++ * interface hands the driver one access unit per buffer. Feed the units
++ * of the buffer to the firmware one by one: the parameter sets, then the
++ * slices of the picture together. Units it does not decode (SEI,
++ * delimiters, filler) are skipped: handed the frame buffer with an SEI,
++ * it loses the picture decoded into it later. The frame buffer goes with
++ * the slices only, and one no slice used goes back to the free list.
++ * Without a frame buffer only the parameter sets are of interest, so
++ * stop at the first slice.
++ */
++static int vdec_h264_decode(void *h_vdec, struct mtk_vcodec_mem *bs,
++			    struct vdec_fb *fb, bool *res_chg)
++{
++	struct vdec_h264_inst *inst = (struct vdec_h264_inst *)h_vdec;
++	const unsigned char *buf;
++	bool fb_used = false;
++	size_t start, end;
++	int err;
++
++	/* bs NULL means flush decoder */
++	if (!bs)
++		return vpu_dec_reset(&inst->vpu);
++
++	*res_chg = false;
++	buf = bs->va;
++	start = next_start_code(buf, 0, bs->size);
++	if (start == bs->size)
++		return vdec_h264_decode_nal(inst, bs, fb, res_chg);
++
++	while (start < bs->size) {
++		struct mtk_vcodec_mem nal = *bs;
++		unsigned int nal_type;
++		bool is_slice;
++
++		end = next_start_code(buf, start + 3, bs->size);
++		/* A zero byte before the next start code belongs to it */
++		if (end < bs->size && buf[end - 1] == 0)
++			end--;
++
++		nal_type = start + 3 < end ? NAL_TYPE(buf[start + 3]) : 0;
++		is_slice = nal_type == NAL_NON_IDR_SLICE ||
++			   nal_type == NAL_IDR_SLICE;
++		if (!fb && is_slice)
++			break;
++
++		if (!is_slice && nal_type != NAL_H264_SPS &&
++		    nal_type != NAL_H264_PPS) {
++			start = next_start_code(buf, end, bs->size);
++			continue;
++		}
++
++		/*
++		 * The slices of a picture go in one call: the hardware reads
++		 * on through them, and interrupts once, at the picture's end.
++		 */
++		if (is_slice)
++			end = bs->size;
++
++		nal.va = bs->va + start;
++		nal.dma_addr = bs->dma_addr + start;
++		nal.size = end - start;
++
++		if (!is_slice)
++			err = vdec_h264_copy_nal(inst, &inst->param_buf, &nal);
++		else if (vdec_h264_needs_copy(buf, start))
++			err = vdec_h264_copy_nal(inst, &inst->slice_buf, &nal);
++		else
++			err = 0;
++		if (err) {
++			if (!fb_used)
++				put_fb_to_free(inst, fb);
++			return err;
++		}
++
++		err = vdec_h264_decode_nal(inst, &nal, is_slice ? fb : NULL,
++					   res_chg);
++		if (err) {
++			/* a failed slice has already returned it */
++			if (!is_slice && !fb_used)
++				put_fb_to_free(inst, fb);
++			return err;
++		}
++		fb_used |= is_slice;
++		if (*res_chg)
++			break;
++
++		start = next_start_code(buf, end, bs->size);
++	}
++
++	if (!fb_used)
++		put_fb_to_free(inst, fb);
++
++	return 0;
++}
++
+ static void vdec_h264_get_fb(struct vdec_h264_inst *inst,
+ 			     struct h264_ring_fb_list *list,
+ 			     bool disp_list, struct vdec_fb **out_fb)

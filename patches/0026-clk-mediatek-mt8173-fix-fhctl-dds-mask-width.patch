@@ -1,0 +1,37 @@
+From 3d0c0292c85c0000000000000000000000000001 Mon Sep 17 00:00:00 2001
+From: Ryan Brue <ryanbrue.dev@gmail.com>
+Date: Sat, 12 Sep 2026 01:40:37 -0500
+Subject: [PATCH] clk: mediatek: mt8173: fix the FHCTL DDS mask width
+
+MT8173's hoppable PLLs have pcwbits = 21, so the FHCTL DDS field is bits
+20:0, but FH() declares .dds_mask = GENMASK(21, 0). Bit 21 of FHCTL_MON is
+a status bit that comes up once a hop has settled, and new_dds from
+mtk_pll_calc_values() is always 21-bit, so the poll in hopping_hw_flow()
+never matches and every hop runs to the 1000 us timeout. The PLL does reach
+the requested rate and clk_change_rate() discards the error, so the cost is
+1 ms of atomic polling plus a warning and a register dump on each rate
+change.
+
+Fixes: 45a5cbe05d1f ("clk: mediatek: mt8173: Add support for frequency hopping through FHCTL")
+Signed-off-by: Ryan Brue <ryanbrue.dev@gmail.com>
+Reviewed-by: AngeloGioacchino Del Regno <angelogioacchino.delregno@collabora.com>
+Link: https://patch.msgid.link/20260912-mt8173-fix-dds-mask-width-v1-1-3d0c0292c85c@gmail.com
+---
+ drivers/clk/mediatek/clk-mt8173-apmixedsys.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/clk/mediatek/clk-mt8173-apmixedsys.c b/drivers/clk/mediatek/clk-mt8173-apmixedsys.c
+index 111111111111..222222222222 100644 100644
+--- a/drivers/clk/mediatek/clk-mt8173-apmixedsys.c
++++ b/drivers/clk/mediatek/clk-mt8173-apmixedsys.c
+@@ -100,7 +100,7 @@ static const struct mtk_pll_data plls[] = {
+ 			.fh_id = _fhid,					\
+ 			.fh_ver = FHCTL_PLLFH_V1,			\
+ 			.fhx_offset = _offset,				\
+-			.dds_mask = GENMASK(21, 0),			\
++			.dds_mask = GENMASK(20, 0),			\
+ 			.slope0_value = 0x6003c97,			\
+ 			.slope1_value = 0x6003c97,			\
+ 			.sfstrx_en = BIT(2),				\
+-- 
+2.56.0

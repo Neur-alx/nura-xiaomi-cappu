@@ -1,0 +1,196 @@
+From 179145eb7e890000000000000000000000000001 Mon Sep 17 00:00:00 2001
+From: Ryan Brue <ryanbrue.dev@gmail.com>
+Date: Mon, 16 Nov 2026 00:00:00 -0600
+Subject: [PATCH] rtc: mt6397: provide the RTC's 32 kHz output as a clock
+
+Combined v3 series (rename wrtgr -> write_trigger_reg and register the
+RTC_CON.F32KOB 32.768 kHz output as a CCF clock when #clock-cells is
+present).
+
+Signed-off-by: Ryan Brue <ryanbrue.dev@gmail.com>
+Reviewed-by: AngeloGioacchino Del Regno <angelogioacchino.delregno@collabora.com>
+Link: https://patch.msgid.link/20261116-rbrue-suez-upstreaming-mt6397-rtc-32k-v3-0-179145eb7e89@gmail.com
+---
+ drivers/rtc/rtc-mt6397.c       | 94 +++++++++++++++++++++++++++++++++-
+ include/linux/mfd/mt6397/rtc.h |  7 ++-
+ 2 files changed, 98 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/rtc/rtc-mt6397.c b/drivers/rtc/rtc-mt6397.c
+index ab402f9f85c3..d24f0ccc132c 100644
+--- a/drivers/rtc/rtc-mt6397.c
++++ b/drivers/rtc/rtc-mt6397.c
+@@ -6,6 +6,7 @@
+ 
+ #include <linux/array_size.h>
+ #include <linux/bitfield.h>
++#include <linux/clk-provider.h>
+ #include <linux/err.h>
+ #include <linux/interrupt.h>
+ #include <linux/mfd/mt6397/core.h>
+@@ -22,7 +23,8 @@ static int mtk_rtc_write_trigger(struct mt6397_rtc *rtc)
+ 	int ret;
+ 	u32 data;
+ 
+-	ret = regmap_write(rtc->regmap, rtc->addr_base + rtc->data->wrtgr, 1);
++	ret = regmap_write(rtc->regmap,
++			   rtc->addr_base + rtc->data->write_trigger_reg, 1);
+ 	if (ret < 0)
+ 		return ret;
+ 
+@@ -318,6 +320,87 @@ static int mtk_rtc_nvram_write(void *priv, unsigned int offset, void *val,
+ 	return ret;
+ }
+ 
++#ifdef CONFIG_COMMON_CLK
++static int mtk_rtc_clkout_set(struct clk_hw *hw, bool on)
++{
++	struct mt6397_rtc *rtc = container_of(hw, struct mt6397_rtc, clkout);
++	int ret;
++
++	mutex_lock(&rtc->lock);
++	ret = regmap_update_bits(rtc->regmap,
++				 rtc->addr_base + rtc->data->control_reg,
++				 RTC_CON_F32KOB, on ? 0 : RTC_CON_F32KOB);
++	if (!ret)
++		ret = mtk_rtc_write_trigger(rtc);
++	mutex_unlock(&rtc->lock);
++
++	return ret;
++}
++
++static int mtk_rtc_clkout_prepare(struct clk_hw *hw)
++{
++	return mtk_rtc_clkout_set(hw, true);
++}
++
++static void mtk_rtc_clkout_unprepare(struct clk_hw *hw)
++{
++	mtk_rtc_clkout_set(hw, false);
++}
++
++static int mtk_rtc_clkout_is_prepared(struct clk_hw *hw)
++{
++	struct mt6397_rtc *rtc = container_of(hw, struct mt6397_rtc, clkout);
++	u32 control;
++
++	if (regmap_read(rtc->regmap, rtc->addr_base + rtc->data->control_reg,
++			&control))
++		return 0;
++
++	return !(control & RTC_CON_F32KOB);
++}
++
++static unsigned long mtk_rtc_clkout_recalc_rate(struct clk_hw *hw,
++						unsigned long parent_rate)
++{
++	return 32768;
++}
++
++static const struct clk_ops mtk_rtc_clkout_ops = {
++	.prepare = mtk_rtc_clkout_prepare,
++	.unprepare = mtk_rtc_clkout_unprepare,
++	.is_prepared = mtk_rtc_clkout_is_prepared,
++	.recalc_rate = mtk_rtc_clkout_recalc_rate,
++};
++
++/* The 32 kHz output the PMIC drives to other chips, such as a combo chip */
++static int mtk_rtc_register_clkout(struct device *dev, struct mt6397_rtc *rtc)
++{
++	struct clk_init_data init = {
++		.name = "mt6397-rtc-32k",
++		.ops = &mtk_rtc_clkout_ops,
++	};
++	int ret;
++
++	if (!of_property_present(dev->of_node, "#clock-cells") ||
++	    !rtc->data->control_reg)
++		return 0;
++
++	rtc->clkout.init = &init;
++
++	ret = devm_clk_hw_register(dev, &rtc->clkout);
++	if (ret)
++		return ret;
++
++	return devm_of_clk_add_hw_provider(dev, of_clk_hw_simple_get,
++					   &rtc->clkout);
++}
++#else
++static int mtk_rtc_register_clkout(struct device *dev, struct mt6397_rtc *rtc)
++{
++	return 0;
++}
++#endif
++
+ static int mtk_rtc_probe(struct platform_device *pdev)
+ {
+ 	struct resource *res;
+@@ -381,6 +464,11 @@ static int mtk_rtc_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		return ret;
+ 
++	ret = mtk_rtc_register_clkout(&pdev->dev, rtc);
++	if (ret)
++		return dev_err_probe(&pdev->dev, ret,
++				     "failed to register the 32k clock\n");
++
+ 	nvmem_cfg.priv = rtc;
+ 
+ 	return devm_rtc_nvmem_register(rtc->rtc_dev, &nvmem_cfg);
+@@ -411,11 +499,12 @@ static SIMPLE_DEV_PM_OPS(mt6397_pm_ops, mt6397_rtc_suspend,
+ 			mt6397_rtc_resume);
+ 
+ static const struct mtk_rtc_data mt6358_rtc_data = {
+-	.wrtgr = RTC_WRTGR_MT6358,
++	.write_trigger_reg = RTC_WRTGR_MT6358,
+ };
+ 
+ static const struct mtk_rtc_data mt6397_rtc_data = {
+-	.wrtgr = RTC_WRTGR_MT6397,
++	.write_trigger_reg = RTC_WRTGR_MT6397,
++	.control_reg = RTC_CON_MT6397,
+ };
+ 
+ static const struct of_device_id mt6397_rtc_of_match[] = {
+diff --git a/include/linux/mfd/mt6397/rtc.h b/include/linux/mfd/mt6397/rtc.h
+index f4da579ec638..986b3aaaeb35 100644
+--- a/include/linux/mfd/mt6397/rtc.h
++++ b/include/linux/mfd/mt6397/rtc.h
+@@ -9,6 +9,7 @@
+ #ifndef _LINUX_MFD_MT6397_RTC_H_
+ #define _LINUX_MFD_MT6397_RTC_H_
+ 
++#include <linux/clk-provider.h>
+ #include <linux/jiffies.h>
+ #include <linux/mutex.h>
+ #include <linux/regmap.h>
+@@ -22,6 +23,9 @@
+ #define RTC_WRTGR_MT6397       0x003c
+ #define RTC_WRTGR_MT6323       RTC_WRTGR_MT6397
+ 
++#define RTC_CON_MT6397         0x003e
++#define RTC_CON_F32KOB         BIT(5)
++
+ #define RTC_IRQ_STA            0x0002
+ #define RTC_IRQ_STA_AL         BIT(0)
+ #define RTC_IRQ_STA_LP         BIT(3)
+@@ -71,7 +75,8 @@
+ #define MTK_RTC_POLL_TIMEOUT   (jiffies_to_usecs(HZ))
+ 
+ struct mtk_rtc_data {
+-	u32                     wrtgr;
++	u32                     write_trigger_reg;
++	u32                     control_reg;
+ };
+ 
+ struct mt6397_rtc {
+@@ -83,6 +88,7 @@ struct mt6397_rtc {
+ 	int                     irq;
+ 	u32                     addr_base;
+ 	const struct mtk_rtc_data *data;
++	struct clk_hw           clkout;
+ };
+ 
+ #endif /* _LINUX_MFD_MT6397_RTC_H_ */
+-- 
+2.56.0

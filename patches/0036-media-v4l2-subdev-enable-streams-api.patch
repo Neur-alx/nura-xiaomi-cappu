@@ -1,0 +1,25 @@
+From: Alex Novak <neur-alx@agentmail.to>
+Subject: [PATCH] media: v4l2-subdev: enable the streams API for userspace
+
+libcamera's simple pipeline handler requires VIDIOC_SUBDEV_G_ROUTING to
+follow mtk-seninf's internal routes (s5k3l8 pad0->pad2->camsv0 and
+s5k5e8 pad1->pad3->camsv1). Without it both sensors resolve to the first
+CAMSV video node.
+
+Signed-off-by: Alex Novak <neur-alx@agentmail.to>
+---
+ drivers/media/v4l2-core/v4l2-subdev.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/media/v4l2-core/v4l2-subdev.c b/drivers/media/v4l2-core/v4l2-subdev.c
+--- a/drivers/media/v4l2-core/v4l2-subdev.c
++++ b/drivers/media/v4l2-core/v4l2-subdev.c
+@@ -56,7 +56,7 @@ static const struct v4l2_subdev_ops v4l2_subdev_dummy_ops;
+  * 'v4l2_subdev_enable_streams_api' to 1 below.
+  */
+ 
+-static bool v4l2_subdev_enable_streams_api;
++static bool v4l2_subdev_enable_streams_api = true;
+ #endif
+ 
+ /*

@@ -1,0 +1,62 @@
+From: Alex Novak <neur-alx@agentmail.to>
+Subject: [PATCH] mfd: mt6397 / power: reset: mt6323-poweroff: add MT6397 power-off support
+
+Add the MT6397 RTC/power-controller resource and MFD cell to mt6397-core
+so the existing mt6323-poweroff driver can bind via "mediatek,mt6397-pwrc"
+(RTC_WRTGR_MT6323 is already defined as RTC_WRTGR_MT6397 = 0x003c).
+
+Register the sys-off handler with SYS_OFF_PRIO_HIGH so the PMIC cuts power
+before a hanging stock BL31 PSCI SYSTEM_OFF implementation runs.
+
+Signed-off-by: Alex Novak <neur-alx@agentmail.to>
+---
+ drivers/mfd/mt6397-core.c             | 9 +++++++++
+ drivers/power/reset/mt6323-poweroff.c | 3 ++-
+ 2 files changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/mfd/mt6397-core.c b/drivers/mfd/mt6397-core.c
+--- a/drivers/mfd/mt6397-core.c
++++ b/drivers/mfd/mt6397-core.c
+@@ -122,6 +122,10 @@ static const struct resource mt6323_pwrc_resources[] = {
+ 	DEFINE_RES_MEM(MT6323_PWRC_BASE, MT6323_PWRC_SIZE),
+ };
+ 
++static const struct resource mt6397_pwrc_resources[] = {
++	DEFINE_RES_MEM(MT6397_RTC_BASE, MT6397_RTC_SIZE),
++};
++
+ static const struct mfd_cell mt6323_devs[] = {
+ 	{
+ 		.name = "mt6323-auxadc",
+@@ -285,6 +289,11 @@ static const struct mfd_cell mt6397_devs[] = {
+ 		.num_resources = ARRAY_SIZE(mt6397_keys_resources),
+ 		.resources = mt6397_keys_resources,
+ 		.of_compatible = "mediatek,mt6397-keys"
++	}, {
++		.name = "mt6323-pwrc",
++		.num_resources = ARRAY_SIZE(mt6397_pwrc_resources),
++		.resources = mt6397_pwrc_resources,
++		.of_compatible = "mediatek,mt6397-pwrc"
+ 	}
+ };
+ 
+diff --git a/drivers/power/reset/mt6323-poweroff.c b/drivers/power/reset/mt6323-poweroff.c
+--- a/drivers/power/reset/mt6323-poweroff.c
++++ b/drivers/power/reset/mt6323-poweroff.c
+@@ -68,7 +68,7 @@ static int mt6323_pwrc_probe(struct platform_device *pdev)
+ 
+ 	ret = devm_register_sys_off_handler(pwrc->dev,
+ 					    SYS_OFF_MODE_POWER_OFF,
+-					    SYS_OFF_PRIO_DEFAULT,
++					    SYS_OFF_PRIO_HIGH,
+ 					    mt6323_do_pwroff,
+ 					    pwrc);
+ 	if (ret)
+@@ -79,6 +79,7 @@ static int mt6323_pwrc_probe(struct platform_device *pdev)
+ 
+ static const struct of_device_id mt6323_pwrc_dt_match[] = {
+ 	{ .compatible = "mediatek,mt6323-pwrc" },
++	{ .compatible = "mediatek,mt6397-pwrc" },
+ 	{},
+ };
+ MODULE_DEVICE_TABLE(of, mt6323_pwrc_dt_match);
