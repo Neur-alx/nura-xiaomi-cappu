@@ -6,7 +6,7 @@ Unofficial mainline Linux (`v7.4-rc7`) kernel patchset, Device Tree, Mesa patche
 
 ## Quick Install (Prebuilt TWRP-Flashable Release)
 
-Grab **[Nura Linux `v1.0`](https://github.com/Neur-alx/nura-xiaomi-cappu/releases/tag/v1.0)** (`nura-xiaomi-cappu-v1.0-twrp.zip`) and flash it with our recommended dual-mode recovery **[TWRP `twrp-3.7.0_11-0-cappu-r3`](https://github.com/Neur-alx/android_twrp_xiaomi_cappu/releases/tag/twrp-3.7.0_11-0-cappu-r3)** (required for `zstd` + `sgdisk` support):
+Grab **[Nura Linux `v1.0`](https://github.com/Neur-alx/nura-xiaomi-cappu/releases/tag/v1.0)** (`nura-xiaomi-cappu-v1.0-twrp.zip`) and flash it with the recommended dual-mode recovery **[TWRP `twrp-3.7.0_11-0-cappu-r3`](https://github.com/Neur-alx/android_twrp_xiaomi_cappu/releases/tag/twrp-3.7.0_11-0-cappu-r3)** (required for `zstd` + `sgdisk` support):
 
 1. Flash `twrp-3.7.0_11-0-cappu-r3` and boot into TWRP.
 2. Flash `nura-xiaomi-cappu-v1.0-twrp.zip` via Internal Storage, USB-OTG, or `adb sideload nura-xiaomi-cappu-v1.0-twrp.zip`.
