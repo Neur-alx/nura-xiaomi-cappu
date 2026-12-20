@@ -1,0 +1,224 @@
+name: Build Kernel & boot.img (cappu)
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_tag:
+        description: "torvalds/linux tag or ref (e.g. v7.4-rc7 or v7.4)"
+        required: false
+        default: "v7.4-rc7"
+
+env:
+  KERNEL_TAG: ${{ inputs.kernel_tag || 'v7.4-rc7' }}
+  ALPINE_VER: "3.21"
+  ALPINE_MINIROOTFS: "alpine-minirootfs-3.21.10-aarch64.tar.gz"
+  ARCH: arm64
+  CROSS_COMPILE: aarch64-linux-gnu-
+
+jobs:
+  build-m1:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            bc bison ccache cpio curl dwarves flex gawk \
+            gcc-aarch64-linux-gnu git kmod libelf-dev libssl-dev \
+            make python3 qemu-user-static rsync xz-utils \
+            android-sdk-libsparse-utils mkbootimg || \
+          sudo apt-get install -y -qq --no-install-recommends \
+            bc bison ccache cpio curl dwarves flex gawk \
+            gcc-aarch64-linux-gnu git kmod libelf-dev libssl-dev \
+            make python3 qemu-user-static rsync xz-utils python3-pip
+
+      - name: Cache Linux source tarball
+        id: cache-linux
+        uses: actions/cache@v4
+        with:
+          path: /tmp/dl-cache
+          key: linux-${{ env.KERNEL_TAG }}-alpine-${{ env.ALPINE_MINIROOTFS }}
+          save-always: true
+
+      - name: Download Linux tarball & Alpine minirootfs
+        run: |
+          mkdir -p /tmp/dl-cache
+          if [ ! -s "/tmp/dl-cache/linux-${KERNEL_TAG}.tar.gz" ]; then
+            curl -fsSL --retry 3 "https://git.kernel.org/torvalds/t/linux-${KERNEL_TAG}.tar.gz" \
+              -o "/tmp/dl-cache/linux-${KERNEL_TAG}.tar.gz" || {
+              rm -f "/tmp/dl-cache/linux-${KERNEL_TAG}.tar.gz"
+              git clone --depth 1 --branch "${KERNEL_TAG}" https://github.com/torvalds/linux.git /tmp/src-clone
+              tar -czf "/tmp/dl-cache/linux-${KERNEL_TAG}.tar.gz" -C /tmp src-clone --exclude=.git
+              rm -rf /tmp/src-clone
+            }
+          fi
+          if [ ! -s "/tmp/dl-cache/${ALPINE_MINIROOTFS}" ]; then
+            curl -fsSL --retry 3 "https://dl-cdn.alpinelinux.org/alpine/v${ALPINE_VER}/releases/aarch64/${ALPINE_MINIROOTFS}" \
+              -o "/tmp/dl-cache/${ALPINE_MINIROOTFS}"
+          fi
+          ls -lh /tmp/dl-cache
+
+      - name: Setup ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-m1-${{ env.KERNEL_TAG }}-${{ hashFiles('kernel-config/m1-cappu.fragment') }}
+          save-always: true
+          restore-keys: |
+            ccache-m1-${{ env.KERNEL_TAG }}-
+            ccache-m1-
+
+      - name: Build minimal arm64 initramfs (BusyBox + Dropbear)
+        run: |
+          sudo rm -rf /tmp/rootfs
+          mkdir -p /tmp/rootfs
+          sudo tar -xzf "/tmp/dl-cache/${ALPINE_MINIROOTFS}" -C /tmp/rootfs
+          sudo cp /etc/resolv.conf /tmp/rootfs/etc/resolv.conf
+          if [ -x /usr/bin/qemu-aarch64-static ]; then
+            sudo cp /usr/bin/qemu-aarch64-static /tmp/rootfs/usr/bin/
+          fi
+          sudo chroot /tmp/rootfs /bin/sh -e << 'CHROOT_EOF'
+          apk update -q
+          apk add --no-cache -q dropbear
+          echo "root:nura" | chpasswd
+          mkdir -p /etc/dropbear
+          dropbearkey -t ed25519 -f /etc/dropbear/dropbear_ed25519_host_key
+          rm -rf /var/cache/apk/* /usr/share/man/* /usr/share/doc/*
+          CHROOT_EOF
+          sudo rm -f /tmp/rootfs/etc/resolv.conf /tmp/rootfs/usr/bin/qemu-aarch64-static
+          sudo install -m 0755 initramfs/init /tmp/rootfs/init
+          if [ -f initramfs/udhcpc-wifi.sh ]; then
+            sudo install -m 0755 initramfs/udhcpc-wifi.sh /tmp/rootfs/sbin/udhcpc-wifi.sh
+          fi
+          mkdir -p /tmp/out
+          sudo sh -c 'cd /tmp/rootfs && find . -print0 | cpio --null -o --format=newc 2>/dev/null | gzip -9 > /tmp/out/initramfs.cpio.gz'
+          sudo chown -R "$(id -u):$(id -g)" /tmp/out
+          ls -lh /tmp/out/initramfs.cpio.gz
+
+      - name: Extract Linux, apply patches, inject DTS, and configure kernel
+        run: |
+          mkdir -p /tmp/src
+          tar -xzf "/tmp/dl-cache/linux-${KERNEL_TAG}.tar.gz" -C /tmp/src --strip-components=1
+          for p in "$GITHUB_WORKSPACE"/patches/*.patch; do
+            [ -f "$p" ] && (cd /tmp/src && git apply "$p")
+          done
+          cp dts/mt8176-xiaomi-cappu.dts /tmp/src/arch/arm64/boot/dts/mediatek/mt8176-xiaomi-cappu.dts
+          if ! grep -q "mt8176-xiaomi-cappu.dtb" /tmp/src/arch/arm64/boot/dts/mediatek/Makefile; then
+            sed -i '/mt8173-evb.dtb/a dtb-$(CONFIG_ARCH_MEDIATEK) += mt8176-xiaomi-cappu.dtb' \
+              /tmp/src/arch/arm64/boot/dts/mediatek/Makefile
+          fi
+          make -C /tmp/src ARCH=arm64 CROSS_COMPILE="${CROSS_COMPILE}" defconfig
+          /tmp/src/scripts/kconfig/merge_config.sh -m -O /tmp/src /tmp/src/.config kernel-config/m1-cappu.fragment
+          make -C /tmp/src ARCH=arm64 CROSS_COMPILE="${CROSS_COMPILE}" olddefconfig
+          grep -E "^CONFIG_(USB_MTU3|USB_CONFIGFS|USB_F_ECM|PSTORE_RAM|MMC_MTK|MFD_MT6397)=" /tmp/src/.config
+
+      - name: Compile Image.gz & mt8176-xiaomi-cappu.dtb
+        run: |
+          export CC="ccache aarch64-linux-gnu-gcc"
+          ccache -M 2G
+          make -C /tmp/src -j"$(nproc)" ARCH=arm64 CROSS_COMPILE="${CROSS_COMPILE}" \
+            CC="${CC}" Image.gz mediatek/mt8176-xiaomi-cappu.dtb
+          ccache -s
+
+      - name: Assemble Image.gz-dtb & build boot-m1-test.img
+        run: |
+          cat /tmp/src/arch/arm64/boot/Image.gz \
+              /tmp/src/arch/arm64/boot/dts/mediatek/mt8176-xiaomi-cappu.dtb \
+              > /tmp/out/Image.gz-dtb
+
+          python3 - << 'MKBOOT_EOF'
+          import hashlib, struct
+
+          kernel = open("/tmp/out/Image.gz-dtb", "rb").read()
+          ramdisk = open("/tmp/out/initramfs.cpio.gz", "rb").read()
+
+          pagesize = 2048
+          base = 0x40000000
+          kaddr = base + 0x00080000
+          raddr = base + 0x09000000
+          saddr = base + 0x00f00000
+          tags  = base + 0x0e000000
+          os_ver = ((7 << 14) << 11) | (((2018 - 2000) << 4) | 4)
+          cmdline = b"bootopt=64S3,32N2,64N2 clk_ignore_unused pd_ignore_unused console=tty0 fbcon=font:TER16x32 loglevel=7 ignore_loglevel panic=10"
+
+          sha = hashlib.sha1()
+          sha.update(kernel)
+          sha.update(struct.pack("<I", len(kernel)))
+          sha.update(ramdisk)
+          sha.update(struct.pack("<I", len(ramdisk)))
+          sha.update(struct.pack("<I", 0))
+          boot_id = sha.digest().ljust(32, b"\x00")
+
+          hdr = struct.pack(
+              "<8s10I16s512s32s1024s",
+              b"ANDROID!",
+              len(kernel), kaddr,
+              len(ramdisk), raddr,
+              0, saddr,
+              tags, pagesize, 0, os_ver,
+              b"", cmdline, boot_id, b""
+          )
+
+          def pad_page(data):
+              rem = len(data) % pagesize
+              return data + (b"\x00" * (pagesize - rem) if rem else b"")
+
+          with open("/tmp/out/boot-m1-test.img", "wb") as out:
+              out.write(pad_page(hdr))
+              out.write(pad_page(kernel))
+              out.write(pad_page(ramdisk))
+          MKBOOT_EOF
+
+          (cd /tmp/out && sha256sum boot-m1-test.img Image.gz-dtb initramfs.cpio.gz > SHA256SUMS)
+
+      - name: Sanity checks on boot-m1-test.img & DTB
+        run: |
+          python3 - << 'PYEOF'
+          import os, struct, subprocess
+
+          img = "/tmp/out/boot-m1-test.img"
+          size = os.path.getsize(img)
+          assert size <= 64 * 1024 * 1024, f"boot.img too large: {size}"
+
+          with open(img, "rb") as f:
+              hdr = f.read(1024)
+          magic, ksize, kaddr, rsize, raddr, ssize, saddr, tags, pagesize = struct.unpack("<8sIIIIIIII", hdr[:40])
+          assert magic == b"ANDROID!", f"Bad magic: {magic}"
+          assert pagesize == 2048, f"Bad pagesize: {pagesize}"
+          assert kaddr == 0x40080000, f"Bad kaddr: {hex(kaddr)}"
+          assert raddr == 0x49000000, f"Bad raddr: {hex(raddr)}"
+          assert tags == 0x4e000000, f"Bad tags: {hex(tags)}"
+          cmdline_str = hdr[64:576].split(b"\x00", 1)[0].decode("ascii")
+          assert cmdline_str.startswith("bootopt=64S3,32N2,64N2 "), f"Missing bootopt in cmdline: {cmdline_str}"
+          image_size = os.path.getsize("/tmp/src/arch/arm64/boot/Image")
+          assert image_size < 0x1c00000, f"Uncompressed Image exceeds 28 MiB LK limit (0x1c00000): {image_size} B"
+          print(f"Boot header OK: size={size} B, Image={image_size} B ({image_size / 1048576:.2f} MiB < 28.00 MiB), kernel={ksize} B @ {hex(kaddr)}, ramdisk={rsize} B @ {hex(raddr)}, tags={hex(tags)}, cmdline={cmdline_str}")
+
+          dtb_path = "/tmp/src/arch/arm64/boot/dts/mediatek/mt8176-xiaomi-cappu.dtb"
+          dtb = open(dtb_path, "rb").read()
+          assert dtb[:4] == b"\xd0\x0d\xfe\xed", "Bad DTB magic"
+          img_gz_dtb = open("/tmp/out/Image.gz-dtb", "rb").read()
+          assert img_gz_dtb[-len(dtb):] == dtb, "DTB not appended properly to Image.gz-dtb"
+          print(f"DTB appended OK: {len(dtb)} B, magic 0xd00dfeed verified")
+
+          cpio_out = subprocess.check_output("gzip -dc /tmp/out/initramfs.cpio.gz | cpio -t 2>/dev/null", shell=True, text=True)
+          entries = {line.strip().lstrip("./") for line in cpio_out.splitlines()}
+          for req in ("init", "usr/sbin/dropbear", "bin/busybox", "etc/dropbear/dropbear_ed25519_host_key"):
+              assert req in entries, f"Missing {req} in initramfs (sample: {sorted(entries)[:15]})"
+          print("Initramfs contents verified (init, busybox, dropbear, host key present)")
+          PYEOF
+          cat /tmp/out/SHA256SUMS
+
+      - name: Upload boot artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cappu-boot
+          path: |
+            /tmp/out/boot-m1-test.img
+            /tmp/out/SHA256SUMS
+          retention-days: 30

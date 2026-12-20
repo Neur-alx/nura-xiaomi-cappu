@@ -1,0 +1,11 @@
+*.img
+*.cpio*
+*.gz
+*.tar.*
+backup/
+build/
+out/
+.local-build/
+SHA256SUMS
+PROGRESS.md
+docs/
