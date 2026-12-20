@@ -2,13 +2,13 @@
 
 Unofficial mainline Linux (`v7.4-rc7`) kernel patchset, Device Tree, Mesa patches, and Nura / postmarketOS packaging overlay for the **Xiaomi Mi Pad 3 (`cappu`, MediaTek MT8176)**.
 
-> **Warning:** Stock Little Kernel (LK) has no `fastboot boot` and expects a standard Android v0 boot image without an MTK header (`mmcblk0p7`). Back up device partitions and keep recovery ready before flashing — see [TWRP `twrp-3.7.0_11-0-cappu-r3`](https://github.com/Neur-alx/android_twrp_xiaomi_cappu/releases/tag/twrp-3.7.0_11-0-cappu-r3) (dual-mode Android/Linux storage, MTP/Backup/Restore, passwordless rescue SSH at `ssh root@172.16.42.1`, and 1-click return to Android via `Wipe -> Format Data`).
+> **Warning:** Stock Little Kernel (LK) has no `fastboot boot` and expects a standard Android v0 boot image without an MTK header (`mmcblk0p7`). Back up device partitions and keep recovery ready before flashing — see [TWRP `twrp-3.7.0_11-0-cappu-r4`](https://github.com/Neur-alx/android_twrp_xiaomi_cappu/releases/tag/twrp-3.7.0_11-0-cappu-r4) (dual-mode Android/Linux storage, `e2fsprogs 1.47.4` `fuse2fs` + `e2fsck-147`, clean FUSE unmount on shutdown/reboot, RTC clock fix, MTP/Backup/Restore, passwordless rescue SSH at `ssh root@172.16.42.1`, and 1-click return to Android via `Wipe -> Format Data`).
 
 ## Quick Install (Prebuilt TWRP-Flashable Release)
 
-Grab **[Nura Linux `v1.0`](https://github.com/Neur-alx/nura-xiaomi-cappu/releases/tag/v1.0)** (`nura-xiaomi-cappu-v1.0-twrp.zip`) and flash it with the recommended dual-mode recovery **[TWRP `twrp-3.7.0_11-0-cappu-r3`](https://github.com/Neur-alx/android_twrp_xiaomi_cappu/releases/tag/twrp-3.7.0_11-0-cappu-r3)** (required for `zstd` + `sgdisk` support):
+Grab **[Nura Linux `v1.0`](https://github.com/Neur-alx/nura-xiaomi-cappu/releases/tag/v1.0)** (`nura-xiaomi-cappu-v1.0-twrp.zip`) and flash it with the recommended dual-mode recovery **[TWRP `twrp-3.7.0_11-0-cappu-r4`](https://github.com/Neur-alx/android_twrp_xiaomi_cappu/releases/tag/twrp-3.7.0_11-0-cappu-r4)** (required for `zstd` + `sgdisk` support):
 
-1. Flash `twrp-3.7.0_11-0-cappu-r3` and boot into TWRP.
+1. Flash `twrp-3.7.0_11-0-cappu-r4` and boot into TWRP.
 2. Flash `nura-xiaomi-cappu-v1.0-twrp.zip` via Internal Storage, USB-OTG, or `adb sideload nura-xiaomi-cappu-v1.0-twrp.zip`.
 3. Reboot System. Default login is **`user`** / PIN **`123456`** — change it right away with `passwd`.
 
