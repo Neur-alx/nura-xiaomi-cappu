@@ -1,0 +1,142 @@
+# SPDX-License-Identifier: MIT
+# Mesa 26.3.2 patch: PowerVR WSI mask storage usage (upstream Mesa MR !46452)
+# Allows compositors/clients to create WSI swapchains without failing on
+# unsupported storage usage flags.
+
+diff --git a/src/imagination/vulkan/pvr_wsi.c b/src/imagination/vulkan/pvr_wsi.c
+index 55132ab..fc588ae 100644
+--- a/src/imagination/vulkan/pvr_wsi.c
++++ b/src/imagination/vulkan/pvr_wsi.c
+@@ -65,6 +65,16 @@ static bool pvr_can_present_on_device(VkPhysicalDevice pdevice, int fd)
+    return match;
+ }
+ 
++static VkImageUsageFlags pvr_wsi_get_image_usage(VkPhysicalDevice pdevice)
++{
++   /* STORAGE to non-optimal images is not yet supported */
++   return VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
++          VK_IMAGE_USAGE_SAMPLED_BIT |
++          VK_IMAGE_USAGE_TRANSFER_DST_BIT |
++          VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
++          VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
++}
++
+ VkResult pvr_wsi_init(struct pvr_physical_device *pdevice)
+ {
+    VkResult result;
+@@ -81,6 +91,7 @@ VkResult pvr_wsi_init(struct pvr_physical_device *pdevice)
+ 
+    pdevice->wsi_device.supports_modifiers = true;
+    pdevice->wsi_device.can_present_on_device = pvr_can_present_on_device;
++   pdevice->wsi_device.get_image_usage = pvr_wsi_get_image_usage;
+    pdevice->vk.wsi_device = &pdevice->wsi_device;
+ 
+    return VK_SUCCESS;
+diff --git a/src/vulkan/wsi/wsi_common.c b/src/vulkan/wsi/wsi_common.c
+index 2e56b68..9eca810 100644
+--- a/src/vulkan/wsi/wsi_common.c
++++ b/src/vulkan/wsi/wsi_common.c
+@@ -3666,8 +3666,11 @@ wsi_WaitForPresent2KHR(VkDevice device, VkSwapchainKHR _swapchain,
+ }
+ 
+ VkImageUsageFlags
+-wsi_caps_get_image_usage(void)
++wsi_caps_get_image_usage(struct wsi_device *device)
+ {
++   if (device->get_image_usage)
++      return device->get_image_usage(device->pdevice);
++
+    return VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+           VK_IMAGE_USAGE_SAMPLED_BIT |
+           VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+diff --git a/src/vulkan/wsi/wsi_common.h b/src/vulkan/wsi/wsi_common.h
+index cfb921d..7dfd524 100644
+--- a/src/vulkan/wsi/wsi_common.h
++++ b/src/vulkan/wsi/wsi_common.h
+@@ -207,6 +207,12 @@ struct wsi_device {
+     */
+    struct vk_queue *(*get_blit_queue)(VkDevice device);
+ 
++   /*
++    * A driver can implement this callback to override the image usage reported
++    * as supported in surface capabilities.
++    */
++   VkImageUsageFlags (*get_image_usage)(VkPhysicalDevice pdevice);
++
+ #define WSI_CB(cb) PFN_vk##cb cb
+    WSI_CB(AllocateMemory);
+    WSI_CB(AllocateCommandBuffers);
+@@ -338,7 +344,7 @@ wsi_common_create_swapchain_image(const struct wsi_device *wsi,
+                                   VkImage *pImage);
+ 
+ VkImageUsageFlags
+-wsi_caps_get_image_usage(void);
++wsi_caps_get_image_usage(struct wsi_device *device);
+ 
+ bool
+ wsi_instance_supports_google_display_timing(const struct vk_instance *instance,
+diff --git a/src/vulkan/wsi/wsi_common_display.c b/src/vulkan/wsi/wsi_common_display.c
+index ea546b5..bc5090c 100644
+--- a/src/vulkan/wsi/wsi_common_display.c
++++ b/src/vulkan/wsi/wsi_common_display.c
+@@ -1317,7 +1317,7 @@ wsi_display_surface_get_capabilities(VkIcdSurfaceBase *surface_base,
+    caps->surfaceCapabilities.supportedTransforms = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    caps->surfaceCapabilities.currentTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    caps->surfaceCapabilities.maxImageArrayLayers = 1;
+-   VkImageUsageFlags image_usage = wsi_caps_get_image_usage();
++   VkImageUsageFlags image_usage = wsi_caps_get_image_usage(wsi_device);
+ 
+    VK_FROM_HANDLE(vk_physical_device, pdevice, wsi_device->pdevice);
+    if (pdevice->supported_extensions.EXT_attachment_feedback_loop_layout)
+diff --git a/src/vulkan/wsi/wsi_common_headless.c b/src/vulkan/wsi/wsi_common_headless.c
+index 05906d4..d72a838 100644
+--- a/src/vulkan/wsi/wsi_common_headless.c
++++ b/src/vulkan/wsi/wsi_common_headless.c
+@@ -83,7 +83,7 @@ wsi_headless_surface_get_capabilities(VkIcdSurfaceBase *surface,
+       VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR |
+       VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
+ 
+-   VkImageUsageFlags image_usage = wsi_caps_get_image_usage();
++   VkImageUsageFlags image_usage = wsi_caps_get_image_usage(wsi_device);
+ 
+    VK_FROM_HANDLE(vk_physical_device, pdevice, wsi_device->pdevice);
+    if (pdevice->supported_extensions.EXT_attachment_feedback_loop_layout)
+diff --git a/src/vulkan/wsi/wsi_common_metal.c b/src/vulkan/wsi/wsi_common_metal.c
+index 54542c6..fdae12b 100644
+--- a/src/vulkan/wsi/wsi_common_metal.c
++++ b/src/vulkan/wsi/wsi_common_metal.c
+@@ -79,7 +79,7 @@ wsi_metal_surface_get_capabilities(VkIcdSurfaceBase *surface,
+       VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR |
+       VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
+ 
+-   VkImageUsageFlags image_usage = wsi_caps_get_image_usage();
++   VkImageUsageFlags image_usage = wsi_caps_get_image_usage(wsi_device);
+ 
+    VK_FROM_HANDLE(vk_physical_device, pdevice, wsi_device->pdevice);
+    if (pdevice->supported_extensions.EXT_attachment_feedback_loop_layout)
+diff --git a/src/vulkan/wsi/wsi_common_wayland.c b/src/vulkan/wsi/wsi_common_wayland.c
+index 8a1e86f..0b10064 100644
+--- a/src/vulkan/wsi/wsi_common_wayland.c
++++ b/src/vulkan/wsi/wsi_common_wayland.c
+@@ -1942,7 +1942,7 @@ wsi_wl_surface_get_capabilities(VkIcdSurfaceBase *icd_surface,
+       VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR |
+       VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
+ 
+-   VkImageUsageFlags image_usage = wsi_caps_get_image_usage();
++   VkImageUsageFlags image_usage = wsi_caps_get_image_usage(wsi_device);
+ 
+    VK_FROM_HANDLE(vk_physical_device, pdevice, wsi_device->pdevice);
+    if (pdevice->supported_extensions.EXT_attachment_feedback_loop_layout)
+diff --git a/src/vulkan/wsi/wsi_common_x11.c b/src/vulkan/wsi/wsi_common_x11.c
+index a3f7d03..18d3c70 100644
+--- a/src/vulkan/wsi/wsi_common_x11.c
++++ b/src/vulkan/wsi/wsi_common_x11.c
+@@ -812,7 +812,7 @@ x11_surface_get_capabilities(VkIcdSurfaceBase *icd_surface,
+       caps->surfaceCapabilities.minImageCount = x11_get_min_image_count(wsi_device, wsi_conn->is_xwayland);
+    }
+ 
+-   VkImageUsageFlags image_usage = wsi_caps_get_image_usage();
++   VkImageUsageFlags image_usage = wsi_caps_get_image_usage(wsi_device);
+ 
+    /* There is no real maximum */
+    caps->surfaceCapabilities.maxImageCount = 0;

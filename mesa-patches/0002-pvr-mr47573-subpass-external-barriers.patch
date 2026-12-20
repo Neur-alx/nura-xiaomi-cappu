@@ -1,0 +1,165 @@
+# SPDX-License-Identifier: MIT
+# Mesa 26.3.2 patch: PowerVR subpass external barriers (upstream Mesa MR !47573)
+# Fixes subpass external dependency barrier handling on Rogue GX6250.
+
+diff --git a/src/imagination/vulkan/pvr_arch_cmd_buffer.c b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+index 84af8b8..a530cd8 100644
+--- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c
++++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+@@ -4155,6 +4155,23 @@ pvr_resolve_unemitted_resolve_attachments(struct pvr_cmd_buffer *cmd_buffer,
+    return pvr_arch_cmd_buffer_end_sub_cmd(cmd_buffer);
+ }
+ 
++static void pvr_add_memory_barriers(VkCommandBuffer cmd_buffer,
++                                    const VkMemoryBarrier2 *barriers,
++                                    uint32_t count)
++{
++   VkDependencyInfo dep_info = {
++      .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
++      .pNext = NULL,
++      .dependencyFlags = 0,
++      .memoryBarrierCount = count,
++      .pMemoryBarriers = barriers,
++      .bufferMemoryBarrierCount = 0,
++      .imageMemoryBarrierCount = 0
++   };
++
++   PVR_PER_ARCH(CmdPipelineBarrier2)(cmd_buffer, &dep_info);
++}
++
+ void PVR_PER_ARCH(CmdBeginRenderPass2)(
+    VkCommandBuffer commandBuffer,
+    const VkRenderPassBeginInfo *pRenderPassBeginInfo,
+@@ -4169,11 +4186,15 @@ void PVR_PER_ARCH(CmdBeginRenderPass2)(
+    struct pvr_cmd_buffer_state *state = &cmd_buffer->state;
+    VkResult result;
+ 
+-   PVR_CHECK_COMMAND_BUFFER_BUILDING_STATE(cmd_buffer);
+-
+    assert(!state->render_pass_info.pass);
+    assert(cmd_buffer->vk.level == VK_COMMAND_BUFFER_LEVEL_PRIMARY);
+ 
++   pvr_add_memory_barriers(commandBuffer,
++                           pass->src_ext_barriers,
++                           pass->subpass_count);
++
++   PVR_CHECK_COMMAND_BUFFER_BUILDING_STATE(cmd_buffer);
++
+    /* FIXME: Create a separate function for everything using pass->subpasses,
+     * look at cmd_buffer_begin_subpass() for example. */
+    state->render_pass_info.pass = pass;
+@@ -9589,13 +9610,14 @@ void PVR_PER_ARCH(CmdEndRenderPass2)(VkCommandBuffer commandBuffer,
+ {
+    VK_FROM_HANDLE(pvr_cmd_buffer, cmd_buffer, commandBuffer);
+    struct pvr_cmd_buffer_state *state = &cmd_buffer->state;
++   const struct pvr_render_pass *pass = state->render_pass_info.pass;
+    struct pvr_image_view **attachments;
+    VkClearValue *clear_values;
+    VkResult result;
+ 
+    PVR_CHECK_COMMAND_BUFFER_BUILDING_STATE(cmd_buffer);
+ 
+-   assert(state->render_pass_info.pass);
++   assert(pass);
+    assert(state->render_pass_info.framebuffer);
+ 
+    result = pvr_arch_cmd_buffer_end_sub_cmd(cmd_buffer);
+@@ -9615,6 +9637,10 @@ void PVR_PER_ARCH(CmdEndRenderPass2)(VkCommandBuffer commandBuffer,
+ 
+    state->render_pass_info.attachments = attachments;
+    state->render_pass_info.clear_values = clear_values;
++
++   pvr_add_memory_barriers(commandBuffer,
++                           pass->dst_ext_barriers,
++                           pass->subpass_count);
+ }
+ 
+ static VkResult
+diff --git a/src/imagination/vulkan/pvr_arch_pass.c b/src/imagination/vulkan/pvr_arch_pass.c
+index f9dec8a..fc59014 100644
+--- a/src/imagination/vulkan/pvr_arch_pass.c
++++ b/src/imagination/vulkan/pvr_arch_pass.c
+@@ -769,6 +769,8 @@ PVR_PER_ARCH(CreateRenderPass2)(VkDevice _device,
+    struct pvr_render_pass *pass;
+    uint32_t *dep_list;
+    bool *flush_on_dep;
++   struct VkMemoryBarrier2 *src_ext_barriers;
++   struct VkMemoryBarrier2 *dst_ext_barriers;
+    VkResult result;
+ 
+    alloc = pAllocator ? pAllocator : &device->vk.alloc;
+@@ -783,6 +785,14 @@ PVR_PER_ARCH(CreateRenderPass2)(VkDevice _device,
+                      &subpasses,
+                      __typeof__(*subpasses),
+                      pCreateInfo->subpassCount);
++   vk_multialloc_add(&ma,
++                     &src_ext_barriers,
++                     __typeof__(*src_ext_barriers),
++                     pCreateInfo->subpassCount);
++   vk_multialloc_add(&ma,
++                     &dst_ext_barriers,
++                     __typeof__(*dst_ext_barriers),
++                     pCreateInfo->subpassCount);
+ 
+    subpass_attachment_count = 0;
+    subpass_input_attachment_count = 0;
+@@ -825,6 +835,8 @@ PVR_PER_ARCH(CreateRenderPass2)(VkDevice _device,
+    pass->attachments = attachments;
+    pass->subpass_count = pCreateInfo->subpassCount;
+    pass->subpasses = subpasses;
++   pass->src_ext_barriers = src_ext_barriers;
++   pass->dst_ext_barriers = dst_ext_barriers;
+    pass->max_sample_count = 1;
+ 
+    /* Copy attachment descriptions. */
+@@ -1017,6 +1029,12 @@ PVR_PER_ARCH(CreateRenderPass2)(VkDevice _device,
+        */
+       subpass->dep_count = 0;
+       subpass->index = i;
++
++      /* Initialize external dependency barriers */
++      src_ext_barriers[i].sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
++      src_ext_barriers[i].pNext = NULL;
++      dst_ext_barriers[i].sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
++      dst_ext_barriers[i].pNext = NULL;
+    }
+ 
+    /* Compute dependencies and populate dep_list and flush_on_dep. */
+@@ -1046,6 +1064,22 @@ PVR_PER_ARCH(CreateRenderPass2)(VkDevice _device,
+ 
+          subpass->dep_count++;
+       }
++
++      if (dep->srcSubpass == VK_SUBPASS_EXTERNAL) {
++         assert(dep->dstSubpass != VK_SUBPASS_EXTERNAL);
++         src_ext_barriers[dep->dstSubpass].srcStageMask |= dep->srcStageMask;
++         src_ext_barriers[dep->dstSubpass].srcAccessMask |= dep->srcAccessMask;
++         src_ext_barriers[dep->dstSubpass].dstStageMask |= dep->dstStageMask;
++         src_ext_barriers[dep->dstSubpass].dstAccessMask |= dep->dstAccessMask;
++      }
++
++      if (dep->dstSubpass == VK_SUBPASS_EXTERNAL) {
++         assert(dep->srcSubpass != VK_SUBPASS_EXTERNAL);
++         dst_ext_barriers[dep->srcSubpass].srcStageMask |= dep->srcStageMask;
++         dst_ext_barriers[dep->srcSubpass].srcAccessMask |= dep->srcAccessMask;
++         dst_ext_barriers[dep->srcSubpass].dstStageMask |= dep->dstStageMask;
++         dst_ext_barriers[dep->srcSubpass].dstAccessMask |= dep->dstAccessMask;
++      }
+    }
+ 
+    pass->max_tilebuffer_count =
+diff --git a/src/imagination/vulkan/pvr_pass.h b/src/imagination/vulkan/pvr_pass.h
+index 1b52787..5daf950 100644
+--- a/src/imagination/vulkan/pvr_pass.h
++++ b/src/imagination/vulkan/pvr_pass.h
+@@ -125,6 +125,10 @@ struct pvr_render_pass {
+     * pvr_render_pass::multiview_enabled.
+     */
+    bool multiview_enabled;
++
++   /* Arrays with subpass_count elements */
++   struct VkMemoryBarrier2 *src_ext_barriers;
++   struct VkMemoryBarrier2 *dst_ext_barriers;
+ };
+ 
+ VK_DEFINE_NONDISP_HANDLE_CASTS(pvr_render_pass,
