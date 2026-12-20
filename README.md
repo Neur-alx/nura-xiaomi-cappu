@@ -6,15 +6,15 @@ Unofficial mainline Linux (`v7.4-rc7`) kernel patchset, Device Tree, Mesa patche
 
 ## Quick Install (Prebuilt TWRP-Flashable Release)
 
-Grab **[Nura Linux `v1.0`](https://github.com/Neur-alx/nura-xiaomi-cappu/releases/tag/v1.0)** (`nura-xiaomi-cappu-v1.0-twrp.zip`) and flash it with the recommended dual-mode recovery **[TWRP `twrp-3.7.0_11-0-cappu-r4`](https://github.com/Neur-alx/android_twrp_xiaomi_cappu/releases/tag/twrp-3.7.0_11-0-cappu-r4)** (required for `zstd` + `sgdisk` support):
+Grab **[Nura Linux `v1.0-beta1`](https://github.com/Neur-alx/nura-xiaomi-cappu/releases/tag/v1.0-beta1)** (`nura-xiaomi-cappu-v1.0-beta1-twrp.zip`) and flash it with the recommended dual-mode recovery **[TWRP `twrp-3.7.0_11-0-cappu-r4`](https://github.com/Neur-alx/android_twrp_xiaomi_cappu/releases/tag/twrp-3.7.0_11-0-cappu-r4)** (required for `zstd` + `sgdisk` support):
 
 1. Flash `twrp-3.7.0_11-0-cappu-r4` and boot into TWRP.
-2. Flash `nura-xiaomi-cappu-v1.0-twrp.zip` via Internal Storage, USB-OTG, or `adb sideload nura-xiaomi-cappu-v1.0-twrp.zip`.
+2. Flash `nura-xiaomi-cappu-v1.0-beta1-twrp.zip` via Internal Storage (automatically staged to RAM `/tmp` before unmounting), USB-OTG, or `adb sideload nura-xiaomi-cappu-v1.0-beta1-twrp.zip`.
 3. Reboot System. Default login is **`user`** / PIN **`123456`** — change it right away with `passwd`.
 
 - **Auto-resize:** On first boot, the root partition automatically expands to fill the entire `userdata` partition (~54 GiB).
-- **Rescue SSH:** In TWRP `r3`, connect via USB and run `ssh root@172.16.42.1`.
-- **Return to Android:** Boot TWRP `r3` and run `Wipe -> Format Data -> yes` (automatically zaps the Linux GPT), then restore your Android backup or flash your ROM.
+- **Rescue SSH:** In TWRP `r4`, connect via USB and run `ssh root@172.16.42.1`.
+- **Return to Android:** Boot TWRP `r4` and run `Wipe -> Format Data -> yes` (automatically zaps the Linux GPT), then restore an Android backup or flash a ROM.
 
 ## Hardware Baseline & Status
 
@@ -27,10 +27,10 @@ Grab **[Nura Linux `v1.0`](https://github.com/Neur-alx/nura-xiaomi-cappu/release
 | :--- | :--- | :--- |
 | **CPU / SMP / Thermal** | Working | 6 cores (`0-5`, A53 `0.51–1.70 GHz`, A72 `0.51–2.11 GHz`), PSCI v0.1 + `mtk-cpu-mtcmos` ([0006](patches/0006-arm64-psci-let-a-platform-power-a-CPU-s-domain-after.patch)–[0008](patches/0008-soc-mediatek-mtk-cpu-mtcmos-add-the-MT8176-in-the-Xi.patch)), `mtk-cpufreq` (`schedutil`), `cpu-thermal` (`1100b000.thermal`), FHCTL DDS mask fix ([0026](patches/0026-clk-mediatek-mt8173-fix-fhctl-dds-mask-width.patch)) |
 | **Display & IOMMU** | Working | Dual-DSI Sharp `NT35523` (`1536×2048`, `card1-DSI-1`), `mediatek-drm` (`UFO_LR` + `DISP_SPLIT1`, dual-link `mtk_dsi`, `panel-novatek-nt35523`; [0009](patches/0009-pmdomain-mediatek-take-over-domains-the-bootloader-l.patch)–[0018](patches/0018-drm-panel-add-the-Sharp-NT35523-dual-DSI-panel-of-th.patch)), M4U IOMMU (`enable_4GB=1`, [0019](patches/0019-iommu-ovl0-handover-and-m4u-fix.patch)) |
-| **GPU (PowerVR GX6250)** | Working | `13000000.gpu` (`card0` + `renderD128`, `powervr`, `rogue_4.40.2.51_v1.fw`, `650 MHz`, `DA9212` `VBUCKA`/`VBUCKB`), native `WLR_RENDERER=vulkan` with `mesa-patches/` (GTK apps use `GSK_RENDERER=cairo`), `VK_KHR_display` scanout, system-sleep PM ([0020](patches/0020-clk-mediatek-mt8173-mfgtop-no-clk-api-power-on.patch)–[0022](patches/0022-drm-imagination-dont-hold-queues-lock-on-reset.patch), [0031](patches/0031-drm-imagination-system-sleep-pm.patch), [0044](patches/0044-drm-imagination-reset-and-close-hardening.patch)) |
+| **GPU (PowerVR GX6250)** | Working | `13000000.gpu` (`card0` + `renderD128`, `powervr`, `rogue_4.40.2.51_v1.fw`, `650 MHz`, `DA9212` `VBUCKA`/`VBUCKB`), native `WLR_RENDERER=vulkan` with `mesa-patches/` (GTK apps use `GSK_RENDERER=cairo`), `wlroots-patches/` `vulkan_read_pixels()` `HOST_VISIBLE` fallback ([`wlroots!5609`](https://gitlab.freedesktop.org/wlroots/wlroots/-/merge_requests/5609)), `VK_KHR_display` scanout, system-sleep PM ([0020](patches/0020-clk-mediatek-mt8173-mfgtop-no-clk-api-power-on.patch)–[0022](patches/0022-drm-imagination-dont-hold-queues-lock-on-reset.patch), [0031](patches/0031-drm-imagination-system-sleep-pm.patch), [0044](patches/0044-drm-imagination-reset-and-close-hardening.patch)) |
 | **VPU & Video Codec** | Working | `mtk-vpu` (MD32 SRAM power-on via SPM, [0030](patches/0030-media-mediatek-vpu-power-on-md32-sram.patch)), `mtk-vcodec` / `mdp` fixes ([0040](patches/0040-media-mediatek-vcodec-unique-venc-debugfs.patch), [0045](patches/0045-media-mediatek-vcodec-mdp-mt8173-fixes.patch)) |
 | **Deep Sleep (`mem`)** | Working | `s2idle [deep]` via MT8176 SPM suspend (`spm_suspend_pcm[]`, 4-GiB DRAM remap `+0x40000000`, `SPM_MD32_SRAM_CON` save/restore; [0032](patches/0032-soc-mediatek-mt8176-spm-suspend.patch)). Measured drain `~0.13 %/h`. Wake: power key, RTC alarm, Hall lid (`SW_LID`), keypad |
-| **Audio** | Working | `mtk-rt5659` (`mt8173-afe-pcm`, `RT5659` `i2c6 0x1b`, dual `TFA9891` `i2c6 0x34`/`0x37`, `Headset Jack`; [0023](patches/0023-asoc-tfa989x-add-tfa9891-support.patch)–[0024](patches/0024-asoc-mediatek-mt8173-add-rt5659-tfa9891-machine.patch)) + UCM (`HiFi.conf`) |
+| **Audio** | Partial | Playback working (`mtk-rt5659`, `mt8173-afe-pcm`, `RT5659` `i2c6 0x1b`, dual `TFA9891` `i2c6 0x34`/`0x37`, `Headset Jack`; [0023](patches/0023-asoc-tfa989x-add-tfa9891-support.patch)–[0024](patches/0024-asoc-mediatek-mt8173-add-rt5659-tfa9891-machine.patch)) + UCM2 (`HiFi.conf` incl. `Mic` source on `IN3`/`BST3`). Internal mic capture requires removing `realtek,dmic1-data-pin = <2>` (`I2S2_PIN_GPIO`) and routing `"Int Mic"` to `IN3P`/`IN3N` (`MICBIAS2`) in the next kernel build |
 | **Cameras & ISP 3.0** | Working | Front `S5K5E8` (5 MP `2592×1944` `BA10`, 2-lane), rear `S5K3L8` (13 MP sensor; `1288×728` 30 fps preview & 2K/728p pipeline, 4-lane), `DW9763` VCM (`i2c3 0x0e`; [0037](patches/0037-media-i2c-dw9714-dw9763-support.patch)–[0039](patches/0039-media-i2c-s5k2xx-s5k3l8-1288x728.patch)), ISP 3.0 `mtk-seninf` (integrated 24 MHz MCLK) / `mtk-camsv` ([0035](patches/0035-media-mediatek-isp30-mt8176.patch)), V4L2 subdev streams API ([0036](patches/0036-media-v4l2-subdev-enable-streams-api.patch)), `libcamera` SoftISP (`s5k3l8.yaml`), camera-only PipeWire/WirePlumber |
 | **Storage** | Working | eMMC HS400 (`mmc0`, 58.2 GiB) |
 | **Connectivity & USB-C** | Working | `BCM4356/2` SDIO Wi-Fi (`mmc3`, `wlan0`), Bluetooth `hci0` (`uart1`, `BCM4356A2.hcd`), USB-C `TUSB320` (`i2c6 0x47`, `extcon0`, `DISABLE_RD_RP` clear; [0029](patches/0029-extcon-usbc-tusb320-clear-disable-rd-rp.patch)), USB-Ethernet gadget (`mtu3`, ECM `172.16.42.1/24`; [0005](patches/0005-usb-mtu3-callbacks-irqs-off.patch), [0046](patches/0046-usb-mtu3-fix-suspend-after-soft-disconnect.patch)) |
@@ -39,6 +39,7 @@ Grab **[Nura Linux `v1.0`](https://github.com/Neur-alx/nura-xiaomi-cappu/release
 
 ### Known Issues
 
+- **Internal microphone capture (kernel `#45`):** Physical internal mic is analog `IN3`/`BST3` biased by `MICBIAS2` (not `DMIC1` on `GPIO5`). `HiFi.conf` exposes `alsa_input.platform-sound.HiFi__Mic__source` with the `IN3`/`BST3` route, but kernel `#45` sets `RT5659_GPIO_CTRL_3` (`0x00c2`) = `RT5659_I2S2_PIN_GPIO` due to `realtek,dmic1-data-pin = <2>` in DTS and does not yet auto-power `MICBIAS2` for `"Int Mic"`. Fix pending in the next kernel rebuild.
 - **Rear full-res `4208×3120` capture:** Exceeds the 400 MHz 1-pixel `CAMSV` clock (`449.6 MP/s`); 2-pixel mode is not yet working.
 
 ## Repository Layout
@@ -47,6 +48,7 @@ Grab **[Nura Linux `v1.0`](https://github.com/Neur-alx/nura-xiaomi-cappu/release
 - `dts/` — `mt8176-xiaomi-cappu.dts` Device Tree source.
 - `kernel-config/` — `m1-cappu.fragment` kernel configuration fragment on top of `arm64` `defconfig`.
 - `mesa-patches/` — 6 Mesa 26.3.2 PowerVR (`pvr`) compositor patches (upstream MRs !46452 & !47573, dmabuf linear filter, deferred fenced VMA unmap, `VK_PIPELINE_STAGE_2_NONE` signal `stageMask` fix, fenced CSB BO recycle pool).
+- `wlroots-patches/` — `wlroots` `vulkan_read_pixels()` `HOST_VISIBLE` fallback patch for screenshots / overview thumbnails on PowerVR (`wlroots!5609`).
 - `initramfs/` — Minimal standalone bringup initramfs (`init`, `udhcpc-wifi.sh`).
 - `pmaports-overlay/` — Packaging overlay for `device-xiaomi-cappu`, `firmware-xiaomi-cappu`, `linux-xiaomi-cappu` (including `config-xiaomi-cappu.aarch64`), and `mesa-vulkan-imagination-cappu`.
 - `.github/workflows/` — Manual `workflow_dispatch` kernel + boot image build check (`build-kernel-bootimg.yml`).
