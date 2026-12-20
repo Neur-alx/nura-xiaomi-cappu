@@ -30,7 +30,7 @@ Grab **[Nura Linux `v1.0-beta1`](https://github.com/Neur-alx/nura-xiaomi-cappu/r
 | **GPU (PowerVR GX6250)** | Working | `13000000.gpu` (`card0` + `renderD128`, `powervr`, `rogue_4.40.2.51_v1.fw`, `650 MHz`, `DA9212` `VBUCKA`/`VBUCKB`), native `WLR_RENDERER=vulkan` with `mesa-patches/` (GTK apps use `GSK_RENDERER=cairo`), `wlroots-patches/` `vulkan_read_pixels()` `HOST_VISIBLE` fallback ([`wlroots!5609`](https://gitlab.freedesktop.org/wlroots/wlroots/-/merge_requests/5609)), `VK_KHR_display` scanout, system-sleep PM ([0020](patches/0020-clk-mediatek-mt8173-mfgtop-no-clk-api-power-on.patch)–[0022](patches/0022-drm-imagination-dont-hold-queues-lock-on-reset.patch), [0031](patches/0031-drm-imagination-system-sleep-pm.patch), [0044](patches/0044-drm-imagination-reset-and-close-hardening.patch)) |
 | **VPU & Video Codec** | Working | `mtk-vpu` (MD32 SRAM power-on via SPM, [0030](patches/0030-media-mediatek-vpu-power-on-md32-sram.patch)), `mtk-vcodec` / `mdp` fixes ([0040](patches/0040-media-mediatek-vcodec-unique-venc-debugfs.patch), [0045](patches/0045-media-mediatek-vcodec-mdp-mt8173-fixes.patch)) |
 | **Deep Sleep (`mem`)** | Working | `s2idle [deep]` via MT8176 SPM suspend (`spm_suspend_pcm[]`, 4-GiB DRAM remap `+0x40000000`, `SPM_MD32_SRAM_CON` save/restore; [0032](patches/0032-soc-mediatek-mt8176-spm-suspend.patch)). Measured drain `~0.13 %/h`. Wake: power key, RTC alarm, Hall lid (`SW_LID`), keypad |
-| **Audio** | Partial | Playback working (`mtk-rt5659`, `mt8173-afe-pcm`, `RT5659` `i2c6 0x1b`, dual `TFA9891` `i2c6 0x34`/`0x37`, `Headset Jack`; [0023](patches/0023-asoc-tfa989x-add-tfa9891-support.patch)–[0024](patches/0024-asoc-mediatek-mt8173-add-rt5659-tfa9891-machine.patch)) + UCM2 (`HiFi.conf` incl. `Mic` source on `IN3`/`BST3`). Internal mic capture requires removing `realtek,dmic1-data-pin = <2>` (`I2S2_PIN_GPIO`) and routing `"Int Mic"` to `IN3P`/`IN3N` (`MICBIAS2`) in the next kernel build |
+| **Audio** | Working | Playback (`mtk-rt5659`, `mt8173-afe-pcm`, `RT5659` `i2c6 0x1b`, dual `TFA9891` `i2c6 0x34`/`0x37`, `Headset Jack`; [0023](patches/0023-asoc-tfa989x-add-tfa9891-support.patch)–[0024](patches/0024-asoc-mediatek-mt8173-add-rt5659-tfa9891-machine.patch)) and internal analog microphone capture (`IN3`/`BST3`, automatic `MICBIAS2` power via DAPM, `RT5659_GPIO_CTRL_3` kept in I2S2 mode; [0048](patches/0048-asoc-rt5659-mt8173-fix-cappu-analog-mic-and-i2s2.patch)) + UCM2 (`HiFi.conf`) |
 | **Cameras & ISP 3.0** | Working | Front `S5K5E8` (5 MP `2592×1944` `BA10`, 2-lane), rear `S5K3L8` (13 MP sensor; `1288×728` 30 fps preview & 2K/728p pipeline, 4-lane), `DW9763` VCM (`i2c3 0x0e`; [0037](patches/0037-media-i2c-dw9714-dw9763-support.patch)–[0039](patches/0039-media-i2c-s5k2xx-s5k3l8-1288x728.patch)), ISP 3.0 `mtk-seninf` (integrated 24 MHz MCLK) / `mtk-camsv` ([0035](patches/0035-media-mediatek-isp30-mt8176.patch)), V4L2 subdev streams API ([0036](patches/0036-media-v4l2-subdev-enable-streams-api.patch)), `libcamera` SoftISP (`s5k3l8.yaml`), camera-only PipeWire/WirePlumber |
 | **Storage** | Working | eMMC HS400 (`mmc0`, 58.2 GiB) |
 | **Connectivity & USB-C** | Working | `BCM4356/2` SDIO Wi-Fi (`mmc3`, `wlan0`), Bluetooth `hci0` (`uart1`, `BCM4356A2.hcd`), USB-C `TUSB320` (`i2c6 0x47`, `extcon0`, `DISABLE_RD_RP` clear; [0029](patches/0029-extcon-usbc-tusb320-clear-disable-rd-rp.patch)), USB-Ethernet gadget (`mtu3`, ECM `172.16.42.1/24`; [0005](patches/0005-usb-mtu3-callbacks-irqs-off.patch), [0046](patches/0046-usb-mtu3-fix-suspend-after-soft-disconnect.patch)) |
@@ -39,12 +39,11 @@ Grab **[Nura Linux `v1.0-beta1`](https://github.com/Neur-alx/nura-xiaomi-cappu/r
 
 ### Known Issues
 
-- **Internal microphone capture (kernel `#45`):** Physical internal mic is analog `IN3`/`BST3` biased by `MICBIAS2` (not `DMIC1` on `GPIO5`). `HiFi.conf` exposes `alsa_input.platform-sound.HiFi__Mic__source` with the `IN3`/`BST3` route, but kernel `#45` sets `RT5659_GPIO_CTRL_3` (`0x00c2`) = `RT5659_I2S2_PIN_GPIO` due to `realtek,dmic1-data-pin = <2>` in DTS and does not yet auto-power `MICBIAS2` for `"Int Mic"`. Fix pending in the next kernel rebuild.
 - **Rear full-res `4208×3120` capture:** Exceeds the 400 MHz 1-pixel `CAMSV` clock (`449.6 MP/s`); 2-pixel mode is not yet working.
 
 ## Repository Layout
 
-- `patches/` — Kernel patch series (`0001`–`0047`) on top of mainline `v7.4-rc7` (`0027` and `0034` unused; `0035` integrates the 24 MHz MCLK CCF provider into `mtk-seninf`).
+- `patches/` — Kernel patch series (`0001`–`0048`) on top of mainline `v7.4-rc7` (`0027` and `0034` unused; `0035` integrates the 24 MHz MCLK CCF provider into `mtk-seninf`).
 - `dts/` — `mt8176-xiaomi-cappu.dts` Device Tree source.
 - `kernel-config/` — `m1-cappu.fragment` kernel configuration fragment on top of `arm64` `defconfig`.
 - `mesa-patches/` — 6 Mesa 26.3.2 PowerVR (`pvr`) compositor patches (upstream MRs !46452 & !47573, dmabuf linear filter, deferred fenced VMA unmap, `VK_PIPELINE_STAGE_2_NONE` signal `stageMask` fix, fenced CSB BO recycle pool).
@@ -57,7 +56,7 @@ Grab **[Nura Linux `v1.0-beta1`](https://github.com/Neur-alx/nura-xiaomi-cappu/r
 
 ### Kernel & Boot Image
 
-The complete patch series (`0001`–`0047`) plus the Device Tree commit are also published as a ready-to-build branch in [Neur-alx/linux (`xiaomi-cappu-v7.4-rc7`)](https://github.com/Neur-alx/linux/tree/xiaomi-cappu-v7.4-rc7), referenced directly by `pmaports-overlay/device/testing/linux-xiaomi-cappu/APKBUILD`.
+The complete patch series (`0001`–`0048`) plus the Device Tree commit are also published as a ready-to-build branch in [Neur-alx/linux (`xiaomi-cappu-v7.4-rc7`)](https://github.com/Neur-alx/linux/tree/xiaomi-cappu-v7.4-rc7), referenced directly by `pmaports-overlay/device/testing/linux-xiaomi-cappu/APKBUILD`.
 
 1. Clone [`Neur-alx/linux` (`xiaomi-cappu-v7.4-rc7`)](https://github.com/Neur-alx/linux/tree/xiaomi-cappu-v7.4-rc7), **or** check out mainline Linux `v7.4-rc7`, apply `patches/*.patch` in numeric order, and copy `dts/mt8176-xiaomi-cappu.dts` to `arch/arm64/boot/dts/mediatek/`.
 2. Merge `kernel-config/m1-cappu.fragment` onto `arm64` `defconfig` (or use `pmaports-overlay/device/testing/linux-xiaomi-cappu/config-xiaomi-cappu.aarch64`).
