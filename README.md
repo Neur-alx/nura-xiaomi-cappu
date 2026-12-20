@@ -4,6 +4,18 @@ Unofficial mainline Linux (`v7.4-rc7`) kernel patchset, Device Tree, Mesa patche
 
 > **Warning:** Stock Little Kernel (LK) has no `fastboot boot` and expects a standard Android v0 boot image without an MTK header (`mmcblk0p7`). Back up device partitions and keep recovery ready before flashing — see [TWRP `twrp-3.7.0_11-0-cappu-r3`](https://github.com/Neur-alx/android_twrp_xiaomi_cappu/releases/tag/twrp-3.7.0_11-0-cappu-r3) (dual-mode Android/Linux storage, MTP/Backup/Restore, passwordless rescue SSH at `ssh root@172.16.42.1`, and 1-click return to Android via `Wipe -> Format Data`).
 
+## Quick Install (Prebuilt TWRP-Flashable Release)
+
+Grab **[Nura Linux `v1.0`](https://github.com/Neur-alx/nura-xiaomi-cappu/releases/tag/v1.0)** (`nura-xiaomi-cappu-v1.0-twrp.zip`) and flash it with our recommended dual-mode recovery **[TWRP `twrp-3.7.0_11-0-cappu-r3`](https://github.com/Neur-alx/android_twrp_xiaomi_cappu/releases/tag/twrp-3.7.0_11-0-cappu-r3)** (required for `zstd` + `sgdisk` support):
+
+1. Flash `twrp-3.7.0_11-0-cappu-r3` and boot into TWRP.
+2. Flash `nura-xiaomi-cappu-v1.0-twrp.zip` via Internal Storage, USB-OTG, or `adb sideload nura-xiaomi-cappu-v1.0-twrp.zip`.
+3. Reboot System. Default login is **`user`** / PIN **`123456`** — change it right away with `passwd`.
+
+- **Auto-resize:** On first boot, the root partition automatically expands to fill the entire `userdata` partition (~54 GiB).
+- **Rescue SSH:** In TWRP `r3`, connect via USB and run `ssh root@172.16.42.1`.
+- **Return to Android:** Boot TWRP `r3` and run `Wipe -> Format Data -> yes` (automatically zaps the Linux GPT), then restore your Android backup or flash your ROM.
+
 ## Hardware Baseline & Status
 
 - **SoC:** MediaTek MT8176 (4× Cortex-A53 + 2× Cortex-A72)
