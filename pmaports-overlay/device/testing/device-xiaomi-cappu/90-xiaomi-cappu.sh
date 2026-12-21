@@ -1,7 +1,11 @@
 export LD_PRELOAD=/usr/lib/libpowervr-bigstack.so
 export PVR_I_WANT_A_BROKEN_VULKAN_DRIVER=1
 export MESA_LOADER_DRIVER_OVERRIDE=zink
+export ZINK_DEBUG=rp
 export WLR_RENDERER=vulkan
 export WLR_RENDER_DRM_DEVICE=/dev/dri/renderD128
-export GSK_RENDERER=cairo
+export GSK_RENDERER=gl
 export MOZ_ENABLE_WAYLAND=1
+export PVR_ASYNC_SUBMIT=1
+export GST_PLUGIN_SCANNER=/usr/libexec/gstreamer-1.0/gst-plugin-scanner
+export GST_PLUGIN_FEATURE_RANK=dav1ddec:NONE,av1dec:NONE

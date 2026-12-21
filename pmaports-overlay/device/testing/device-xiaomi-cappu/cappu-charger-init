@@ -9,6 +9,9 @@ write_attr() {
 	[ -w "$1" ] && printf '%s\n' "$2" > "$1" 2>/dev/null || true
 }
 
+# 0) Lower bq24297 VINDPM from 4.60 V (reg 9) to 4.36 V (reg 6 = 3.88 V + 6 * 80 mV).
+write_attr "$PSY/f_vindpm" 6
+
 # 1) Battery temperature guard: pause outside 0..45 C, resume inside 2..42 C.
 TEMP=""
 [ -r "$GAUGE/temp" ] && TEMP="$(cat "$GAUGE/temp" 2>/dev/null)"
@@ -31,17 +34,27 @@ case "$TEMP" in
 esac
 
 # 2) Read TUSB320 reg 0x08 CURRENT_MODE_DETECT bits [5:4] (0=def, 1=1.5A, 3=3.0A).
-#    Prefer debugfs regmap if exposed, else I2C_RDWR on /dev/i2c-4 addr 0x47.
+#    Discover the I2C bus dynamically (tusb320 can move between i2c-4 and i2c-5).
+TUSB_BUS=""
+for dev in /sys/bus/i2c/devices/*-0047; do
+	[ -r "$dev/name" ] || continue
+	if [ "$(cat "$dev/name" 2>/dev/null)" = "tusb320" ]; then
+		base="${dev##*/}"
+		TUSB_BUS="${base%%-*}"
+		break
+	fi
+done
+
 CC_MODE=""
-if [ -r /sys/kernel/debug/regmap/4-0047/registers ]; then
-	R08="$(awk -F': ' '/^(08|0008):/{print $2; exit}' /sys/kernel/debug/regmap/4-0047/registers 2>/dev/null)"
+if [ -n "$TUSB_BUS" ] && [ -r "/sys/kernel/debug/regmap/${TUSB_BUS}-0047/registers" ]; then
+	R08="$(awk -F': ' '/^(08|0008):/{print $2; exit}' "/sys/kernel/debug/regmap/${TUSB_BUS}-0047/registers" 2>/dev/null)"
 	if [ -n "$R08" ]; then
 		CC_MODE="$(( (0x$R08 >> 4) & 3 ))"
 	fi
 fi
-if [ -z "$CC_MODE" ] && [ -c /dev/i2c-4 ] && command -v python3 >/dev/null 2>&1; then
-	CC_MODE="$(python3 - <<'PY' 2>/dev/null || true
-import ctypes, fcntl, os
+if [ -z "$CC_MODE" ] && [ -n "$TUSB_BUS" ] && [ -c "/dev/i2c-${TUSB_BUS}" ] && command -v python3 >/dev/null 2>&1; then
+	CC_MODE="$(python3 - "/dev/i2c-${TUSB_BUS}" <<'PY' 2>/dev/null || true
+import ctypes, fcntl, os, sys
 I2C_RDWR = 0x0707
 I2C_M_RD = 0x0001
 class I2CMsg(ctypes.Structure):
@@ -49,7 +62,7 @@ class I2CMsg(ctypes.Structure):
                 ("len", ctypes.c_uint16), ("buf", ctypes.c_void_p)]
 class I2CRdwrData(ctypes.Structure):
     _fields_ = [("msgs", ctypes.POINTER(I2CMsg)), ("nmsgs", ctypes.c_uint32)]
-fd = os.open("/dev/i2c-4", os.O_RDWR)
+fd = os.open(sys.argv[1], os.O_RDWR)
 try:
     wbuf = (ctypes.c_ubyte * 1)(0x08)
     rbuf = (ctypes.c_ubyte * 1)()

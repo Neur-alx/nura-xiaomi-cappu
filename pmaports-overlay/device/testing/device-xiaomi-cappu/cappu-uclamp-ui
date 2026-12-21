@@ -1,0 +1,70 @@
+#!/bin/sh
+set -u
+
+UCLAMP_PCT="65.00"
+UCLAMP_VAL="666"
+USER_CGROUP="/sys/fs/cgroup/user.slice/user-10000.slice/user@10000.service"
+
+proc_field() {
+	pid="$1"
+	idx="$2"
+	[ -r "/proc/$pid/stat" ] || return 1
+	sed 's/.*) //' "/proc/$pid/stat" 2>/dev/null | awk -v i="$idx" '{print $i}'
+}
+
+# Match only a phoc instance spawned at or after the current greetd start
+greetd_pid="${MAINPID:-$(systemctl show -p MainPID --value greetd.service 2>/dev/null || true)}"
+greetd_start=""
+if [ -n "$greetd_pid" ] && [ "$greetd_pid" != "0" ]; then
+	greetd_start="$(proc_field "$greetd_pid" 20 || true)"
+fi
+
+find_fresh_phoc() {
+	for pid in $(pidof phoc 2>/dev/null || true); do
+		state="$(proc_field "$pid" 1 || true)"
+		[ -n "$state" ] && [ "$state" != "Z" ] || continue
+		pstart="$(proc_field "$pid" 20 || true)"
+		if [ -z "$greetd_start" ] || [ -z "$pstart" ] || [ "$pstart" -ge "$greetd_start" ] 2>/dev/null; then
+			echo "$pid"
+		fi
+	done
+}
+
+# Wait up to 30s for a fresh phoc process
+i=0
+while [ "$i" -lt 30 ]; do
+	fresh_pids="$(find_fresh_phoc)"
+	if [ -n "$fresh_pids" ]; then
+		break
+	fi
+	sleep 1
+	i=$((i + 1))
+done
+
+# Give user@10000.service up to 5s to expose session slices
+j=0
+while [ "$j" -lt 5 ] && [ ! -w "$USER_CGROUP/session.slice/cpu.uclamp.min" ]; do
+	sleep 1
+	j=$((j + 1))
+done
+
+# Apply uclamp.min=65% to UI slices (session.slice + app.slice, not background.slice)
+for slice in session.slice app.slice; do
+	p="$USER_CGROUP/$slice/cpu.uclamp.min"
+	if [ -w "$p" ]; then
+		echo "$UCLAMP_PCT" > "$p" || echo "warn: failed writing $p" >&2
+	fi
+done
+
+# Apply uclamp.min=65% directly to fresh phoc compositor(s) and session scope
+for pid in $(find_fresh_phoc); do
+	if command -v uclampset >/dev/null 2>&1; then
+		uclampset -m "$UCLAMP_VAL" -a -p "$pid" >/dev/null 2>&1 || \
+			uclampset -m "$UCLAMP_VAL" -p "$pid" >/dev/null 2>&1 || \
+			echo "warn: uclampset failed for phoc pid $pid" >&2
+	fi
+	cg="$(awk -F: '/^0::/{print $3}' "/proc/$pid/cgroup" 2>/dev/null || true)"
+	if [ -n "$cg" ] && [ -w "/sys/fs/cgroup${cg}/cpu.uclamp.min" ]; then
+		echo "$UCLAMP_PCT" > "/sys/fs/cgroup${cg}/cpu.uclamp.min" 2>/dev/null || true
+	fi
+done

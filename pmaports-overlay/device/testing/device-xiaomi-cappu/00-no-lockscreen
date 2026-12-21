@@ -9,4 +9,9 @@ idle-activation-enabled=false
 disable-lock-screen=false
 
 [org/gnome/desktop/session]
-idle-delay=uint32 0
+idle-delay=uint32 300
+
+[org/gnome/settings-daemon/plugins/power]
+sleep-inactive-battery-type='suspend'
+sleep-inactive-battery-timeout=300
+sleep-inactive-ac-type='nothing'

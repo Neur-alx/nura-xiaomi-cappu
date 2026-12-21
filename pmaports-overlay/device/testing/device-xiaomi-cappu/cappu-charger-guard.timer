@@ -1,9 +1,9 @@
 [Unit]
-Description=Run Xiaomi Mi Pad 3 charger/temperature guard every 60s
+Description=Run Xiaomi Mi Pad 3 charger/temperature guard every 180s
 
 [Timer]
 OnBootSec=30s
-OnUnitActiveSec=60s
+OnUnitActiveSec=180s
 AccuracySec=10s
 
 [Install]
