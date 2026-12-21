@@ -1,0 +1,828 @@
+diff --git a/include/libcamera/internal/software_isp/swstats_cpu.h b/include/libcamera/internal/software_isp/swstats_cpu.h
+index 55187092..9695e772 100644
+--- a/include/libcamera/internal/software_isp/swstats_cpu.h
++++ b/include/libcamera/internal/software_isp/swstats_cpu.h
+@@ -95,6 +95,7 @@ private:
+ 	void statsBGGR10Line0(const uint8_t *src[], SwIspStats &stats);
+ 	/* Bayer 12 bpp unpacked */
+ 	void statsBGGR12Line0(const uint8_t *src[], SwIspStats &stats);
++	void statsBGGR14Line0(const uint8_t *src[], SwIspStats &stats);
+ 	/* Bayer 10 bpp packed */
+ 	void statsBGGR10PLine0(const uint8_t *src[], SwIspStats &stats);
+ 	void statsGBRG10PLine0(const uint8_t *src[], SwIspStats &stats);
+diff --git a/include/libcamera/ipa/softisp.mojom b/include/libcamera/ipa/softisp.mojom
+index e42742ed..af689f77 100644
+--- a/include/libcamera/ipa/softisp.mojom
++++ b/include/libcamera/ipa/softisp.mojom
+@@ -10,6 +10,7 @@ import "include/libcamera/ipa/core.mojom";
+ 
+ struct IPAConfigInfo {
+ 	libcamera.ControlInfoMap sensorControls;
++	libcamera.IPACameraSensorInfo sensorInfo;
+ };
+ 
+ interface IPASoftIspInterface {
+diff --git a/src/ipa/libipa/camera_sensor_helper.cpp b/src/ipa/libipa/camera_sensor_helper.cpp
+index c5c8a447..7f7646da 100644
+--- a/src/ipa/libipa/camera_sensor_helper.cpp
++++ b/src/ipa/libipa/camera_sensor_helper.cpp
+@@ -958,6 +958,32 @@ public:
+ };
+ REGISTER_CAMERA_SENSOR_HELPER(CameraSensorHelperOv13858, "ov13858")
+ 
++class CameraSensorHelperS5k3l8 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperS5k3l8()
++	{
++		/* 64 at 10 bits, register 0x0204 holds 32 * gain. */
++		blackLevel_ = 4096;
++		gain_ = AnalogueGainLinear{ 1, 0, 0, 32 };
+++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("s5k3l8", CameraSensorHelperS5k3l8)
++
++class CameraSensorHelperS5k5e8 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperS5k5e8()
++	{
++		/* 64 at 10 bits, register 0x0204 holds 32 * gain. */
++		blackLevel_ = 4096;
++		gain_ = AnalogueGainLinear{ 1, 0, 0, 32 };
+++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("s5k5e8", CameraSensorHelperS5k5e8)
++
+ class CameraSensorHelperVd55g1 : public CameraSensorHelper
+ {
+ public:
+diff --git a/src/ipa/softisp/softisp.cpp b/src/ipa/softisp/softisp.cpp
+index e35f0773..b0e716af 100644
+--- a/src/ipa/softisp/softisp.cpp
++++ b/src/ipa/softisp/softisp.cpp
+@@ -191,6 +191,7 @@ int IPASoftIsp::init(const IPASettings &settings,
+ 
+ int IPASoftIsp::configure(const IPAConfigInfo &configInfo, ControlInfoMap *ipaControls)
+ {
++	context_.sensorInfo = configInfo.sensorInfo;
+ 	context_.sensorControls = configInfo.sensorControls;
+ 
+ 	/* Clear the IPA context before the streaming session. */
+diff --git a/src/libcamera/framebuffer.cpp b/src/libcamera/framebuffer.cpp
+index 90b64edd..57f4eb81 100644
+--- a/src/libcamera/framebuffer.cpp
++++ b/src/libcamera/framebuffer.cpp
+@@ -131,7 +131,7 @@ LOG_DEFINE_CATEGORY(Buffer)
+  * \param[in] cookie Cookie
+  */
+ FrameBuffer::Private::Private(std::span<const Plane> planes, uint64_t cookie)
+-	: planes_(planes.begin(), planes.end()), cookie_(cookie),
++	: planes_(planes.begin(), planes.end()), metadata_{}, cookie_(cookie),
+ 	  request_(nullptr), isContiguous_(true)
+ {
+ 	metadata_.planes_.resize(planes_.size());
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index 2f7f4c89..a5ad3d31 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -41,6 +41,7 @@
+ #include "libcamera/internal/delayed_controls.h"
+ #include "libcamera/internal/device_enumerator.h"
+ #include "libcamera/internal/formats.h"
++#include "libcamera/internal/framebuffer.h"
+ #include "libcamera/internal/global_configuration.h"
+ #include "libcamera/internal/media_device.h"
+ #include "libcamera/internal/pipeline_handler.h"
+@@ -262,7 +263,7 @@ static const SimplePipelineInfo supportedDevices[] = {
+ 	{ "intel-ipu6", {}, true },
+ 	{ "intel-ipu7", {}, true },
+ 	{ "j721e-csi2rx", {}, true },
+-	{ "mtk-seninf", { { "mtk-mdp", 3 } }, false },
++	{ "mtk-seninf", { { "mtk-mdp", 3 } }, true },
+ 	{ "mxc-isi", {}, false },
+ 	{ "qcom-camss", {}, true },
+ 	{ "sun6i-csi", {}, false },
+@@ -293,6 +294,8 @@ public:
+ 			 Transform transform = Transform::Identity);
+ 	void imageBufferReady(FrameBuffer *buffer);
+ 	void clearIncompleteRequests();
++	void addSensorControls();
++	void applySensorControls(Request *request);
+ 
+ 	unsigned int streamIndex(const Stream *stream) const
+ 	{
+@@ -668,6 +671,8 @@ int SimpleCameraData::init()
+ 
+ 	properties_ = sensor_->properties();
+ 
++	addSensorControls();
++
+ 	/* Find the first subdev that can generate a frame start signal, if any. */
+ 	frameStartEmitter_ = nullptr;
+ 	for (const Entity &entity : entities_) {
+@@ -685,6 +690,56 @@ int SimpleCameraData::init()
+ 	return 0;
+ }
+ 
++/*
++ * Add the controls the pipeline handler applies to the camera sensor directly
++ * to the camera controls. This must be called again whenever the software ISP
++ * replaces the control info map.
++ */
++void SimpleCameraData::addSensorControls()
++{
++	const std::vector<controls::draft::TestPatternModeEnum> &testPatternModes =
++		sensor_->testPatternModes();
++	if (testPatternModes.empty())
++		return;
++
++	ControlInfoMap::Map controls;
++	for (const auto &[id, info] : controlInfo_)
++		controls.emplace(id, info);
++
++	std::vector<ControlValue> values;
++	values.reserve(testPatternModes.size());
++	for (auto pattern : testPatternModes)
++		values.emplace_back(pattern);
++
++	controls[&controls::draft::TestPatternMode] = ControlInfo(values);
++
++	controlInfo_ = ControlInfoMap(std::move(controls), controls::controls);
++}
++
++/*
++ * Apply the controls that are handled by the camera sensor directly. The test
++ * pattern mode is applied immediately, without synchronization with the frame
++ * sequence.
++ */
++void SimpleCameraData::applySensorControls(Request *request)
++{
++	const auto &testPatternMode =
++		request->controls().get(controls::draft::TestPatternMode);
++	if (!testPatternMode)
++		return;
++
++	int ret = sensor_->setTestPatternMode(
++		static_cast<controls::draft::TestPatternModeEnum>(*testPatternMode));
++	if (ret) {
++		LOG(SimplePipeline, Error)
++			<< "Failed to set test pattern mode: " << ret;
++		return;
++	}
++
++	request->_d()->metadata().set(controls::draft::TestPatternMode,
++				      *testPatternMode);
++}
++
+ /*
+  * Generate a list of supported pipeline configurations for a sensor media bus
+  * code and size.
+@@ -911,9 +966,20 @@ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
+ 		if (conversionQueue_.empty())
+ 			return;
+ 
++		/*
++		 * The output buffers carry no frame. Give them the status of
++		 * the capture buffer, as the converter or Software ISP never
++		 * touched them and their metadata is stale.
++		 */
+ 		const RequestOutputs &outputs = conversionQueue_.front();
+-		for (auto &[stream, buf] : outputs.outputs)
++		for (auto &[stream, buf] : outputs.outputs) {
++			if (buffer->metadata().status == FrameMetadata::FrameCancelled)
++				buf->_d()->cancel();
++			else
++				buf->_d()->metadata().status = FrameMetadata::FrameError;
++
+ 			pipe->completeBuffer(outputs.request, buf);
++		}
+ 		SimpleFrameInfo *info = frameInfo_.find(outputs.request->sequence());
+ 		if (info)
+ 			info->metadataRequired = false;
+@@ -1026,6 +1092,18 @@ void SimpleCameraData::conversionOutputDone(FrameBuffer *buffer)
+ 
+ 	/* Complete the buffer and the request. */
+ 	Request *request = buffer->request();
++
++	/*
++	 * The converter or the Software ISP cancels the buffers it still holds
++	 * when it is stopped. Their frames won't be processed by the IPA, so
++	 * don't wait for metadata to complete the request.
++	 */
++	if (buffer->metadata().status == FrameMetadata::FrameCancelled) {
++		SimpleFrameInfo *info = frameInfo_.find(request->sequence());
++		if (info)
++			info->metadataRequired = false;
++	}
++
+ 	if (pipe->completeBuffer(request, buffer))
+ 		tryCompleteRequest(request);
+ }
+@@ -1519,15 +1597,31 @@ SimplePipelineHandler::generateConfiguration(Camera *camera, std::span<const Str
+ 
+ 	/*
+ 	 * Create the stream configurations. Take the first entry in the formats
+-	 * map as the default, for lack of a better option.
++	 * map as the default, for lack of a better option. The software ISP
++	 * produces YUV formats by converting its RGB output, so default its
++	 * processed streams to the first RGB format.
+ 	 *
+ 	 * \todo Implement a better way to pick the default format
+ 	 */
+ 	for (StreamRole role : roles) {
+ 		const auto &formats = (role == StreamRole::Raw ? rawFormats : processedFormats);
++		auto format = formats.begin();
++
++		if (role != StreamRole::Raw && data->swIsp_) {
++			auto rgb = std::find_if(formats.begin(), formats.end(),
++						[](const auto &entry) {
++							const PixelFormatInfo &info =
++								PixelFormatInfo::info(entry.first);
++							return info.colourEncoding ==
++							       PixelFormatInfo::ColourEncodingRGB;
++						});
++			if (rgb != formats.end())
++				format = rgb;
++		}
++
+ 		StreamConfiguration cfg{ StreamFormats{ formats } };
+-		cfg.pixelFormat = formats.begin()->first;
+-		cfg.size = formats.begin()->second[0].max;
++		cfg.pixelFormat = format->first;
++		cfg.size = format->second[0].max;
+ 
+ 		config->addConfiguration(cfg);
+ 	}
+@@ -1653,7 +1747,15 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
+ 	} else {
+ 		ipa::softisp::IPAConfigInfo configInfo;
+ 		configInfo.sensorControls = data->sensor_->controls();
+-		return data->swIsp_->configure(inputCfg, outputCfgs, configInfo, &data->controlInfo_);
++		configInfo.sensorInfo = sensorInfo;
++		ret = data->swIsp_->configure(inputCfg, outputCfgs, configInfo,
++					      &data->controlInfo_);
++		if (ret)
++			return ret;
++
++		/* The IPA has replaced the controls, add the sensor ones back. */
++		data->addSensorControls();
++		return 0;
+ 	}
+ }
+ 
+@@ -1790,6 +1892,8 @@ int SimplePipelineHandler::queueRequestDevice(Camera *camera, Request *request)
+ 	std::map<const Stream *, FrameBuffer *> buffers;
+ 	bool metadataRequired = false;
+ 
++	data->applySensorControls(request);
++
+ 	for (auto &[stream, buffer] : request->buffers()) {
+ 		/*
+ 		 * If conversion is needed, push the buffer to the converter
+@@ -1873,9 +1977,13 @@ SimplePipelineHandler::locateSensors(MediaDevice *media)
+ 
+ 	/*
+ 	 * Remove duplicates, in case multiple sensors are connected to the
+-	 * same ISP.
++	 * same ISP. Sort by entity ID rather than by pointer, so that cameras
++	 * are registered in the same order every time.
+ 	 */
+-	std::sort(sensors.begin(), sensors.end());
++	std::sort(sensors.begin(), sensors.end(),
++		  [](const MediaEntity *a, const MediaEntity *b) {
++			  return a->id() < b->id();
++		  });
+ 	auto last = std::unique(sensors.begin(), sensors.end());
+ 	sensors.erase(last, sensors.end());
+ 
+diff --git a/src/libcamera/sensor/camera_sensor_properties.cpp b/src/libcamera/sensor/camera_sensor_properties.cpp
+index fbe82d47..4cc21535 100644
+--- a/src/libcamera/sensor/camera_sensor_properties.cpp
++++ b/src/libcamera/sensor/camera_sensor_properties.cpp
+@@ -611,6 +611,28 @@ const CameraSensorProperties *CameraSensorProperties::get(const std::string &sen
+ 			},
+ 			.sensorDelays = { },
+ 		} },
++		{ "s5k3l8", {
++			.unitCellSize = { 1120, 1120 },
++			.testPatternModes = {
++				{ controls::draft::TestPatternModeOff, 0 },
++				/*
++				 * The driver exposes the single vendor test
++				 * pattern, which consists of colour bars.
++				 */
++				{ controls::draft::TestPatternModeColorBars, 1 },
++			},
++			.sensorDelays = { },
++		} },
++		{ "s5k5e8", {
++			.unitCellSize = { 1120, 1120 },
++			.testPatternModes = {
++				{ controls::draft::TestPatternModeOff, 0 },
++				{ controls::draft::TestPatternModeSolidColor, 1 },
++				{ controls::draft::TestPatternModeColorBars, 2 },
++				{ controls::draft::TestPatternModeColorBarsFadeToGray, 3 },
++			},
++			.sensorDelays = { },
++		} },
+ 		{ "vd55g1", {
+ 			.unitCellSize = { 2160, 2160 },
+ 			.testPatternModes = {
+diff --git a/src/libcamera/software_isp/debayer_cpu.cpp b/src/libcamera/software_isp/debayer_cpu.cpp
+index 91867baa..acb94fb7 100644
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -43,14 +43,19 @@ public:
+ 			 bool enableInputMemcpy);
+ 
+ 	void configure(unsigned int yStart, unsigned int yEnd);
+-	void process(uint32_t frame, const uint8_t *src, uint8_t *dst);
++	void process(uint32_t frame, const uint8_t *src, uint8_t *dst,
++		     uint8_t *dstUV);
+ 
+ private:
+ 	void setupInputMemcpy(const uint8_t *linePointers[]);
+ 	void shiftLinePointers(const uint8_t *linePointers[], const uint8_t *src);
+ 	void memcpyNextLine(const uint8_t *linePointers[]);
+-	void process2(uint32_t frame, const uint8_t *src, uint8_t *dst);
+-	void process4(uint32_t frame, const uint8_t *src, uint8_t *dst);
++	uint8_t *outputLine(unsigned int line, uint8_t *dst);
++	void finishLinePair(uint8_t *dst, uint8_t *&dstUV);
++	void process2(uint32_t frame, const uint8_t *src, uint8_t *dst,
++		      uint8_t *dstUV);
++	void process4(uint32_t frame, const uint8_t *src, uint8_t *dst,
++		      uint8_t *dstUV);
+ 
+ 	/* Max. supported Bayer pattern height is 4, debayering this requires 5 lines */
+ 	static constexpr unsigned int kMaxLineBuffers = 5;
+@@ -63,6 +68,8 @@ private:
+ 	unsigned int lineBufferPadding_;
+ 	unsigned int lineBufferIndex_;
+ 	std::vector<uint8_t> lineBuffers_[kMaxLineBuffers];
++	/* RGB output of the current pair of lines, for YUV output formats */
++	std::vector<uint8_t> rgbLines_[2];
+ 	bool enableInputMemcpy_;
+ };
+ 
+@@ -263,6 +270,30 @@ void DebayerCpu::debayer12_GRGR_BGR888(uint8_t *dst, const uint8_t *src[])
+ 	}
+ }
+ 
++template<bool addAlphaByte, bool ccmEnabled>
++void DebayerCpu::debayer14_BGBG_BGR888(uint8_t *dst, const uint8_t *src[])
++{
++	DECLARE_SRC_POINTERS(uint16_t)
++
++	for (int x = 0; x < (int)window_.width;) {
++		/* divide values by 64 for 14 -> 8 bpp value */
++		BGGR_BGR888(1, 1, 64)
++		GBRG_BGR888(1, 1, 64)
++	}
++}
++
++template<bool addAlphaByte, bool ccmEnabled>
++void DebayerCpu::debayer14_GRGR_BGR888(uint8_t *dst, const uint8_t *src[])
++{
++	DECLARE_SRC_POINTERS(uint16_t)
++
++	for (int x = 0; x < (int)window_.width;) {
++		/* divide values by 64 for 14 -> 8 bpp value */
++		GRBG_BGR888(1, 1, 64)
++		RGGB_BGR888(1, 1, 64)
++	}
++}
++
+ template<bool addAlphaByte, bool ccmEnabled>
+ void DebayerCpu::debayer10P_BGBG_BGR888(uint8_t *dst, const uint8_t *src[])
+ {
+@@ -438,9 +469,11 @@ int DebayerCpu::getInputConfig(PixelFormat inputFormat, DebayerInputConfig &conf
+ 						   formats::ARGB8888,
+ 						   formats::BGR888,
+ 						   formats::XBGR8888,
+-						   formats::ABGR8888 };
++						   formats::ABGR8888,
++						   formats::NV12 };
+ 
+-	if ((bayerFormat.bitDepth == 8 || bayerFormat.bitDepth == 10 || bayerFormat.bitDepth == 12) &&
++	if ((bayerFormat.bitDepth == 8 || bayerFormat.bitDepth == 10 ||
++	     bayerFormat.bitDepth == 12 || bayerFormat.bitDepth == 14) &&
+ 	    bayerFormat.packing == BayerFormat::Packing::None &&
+ 	    isStandardBayerOrder(bayerFormat.order)) {
+ 		config.bpp = (bayerFormat.bitDepth + 7) & ~7;
+@@ -519,6 +552,7 @@ int DebayerCpu::setDebayerFunctions(PixelFormat inputFormat,
+ 
+ 	xShift_ = 0;
+ 	swapRedBlueGains_ = false;
++	nv12Output_ = false;
+ 
+ 	auto invalidFmt = []() -> int {
+ 		LOG(Debayer, Error) << "Unsupported input output format combination";
+@@ -526,6 +560,13 @@ int DebayerCpu::setDebayerFunctions(PixelFormat inputFormat,
+ 	};
+ 
+ 	switch (outputFormat) {
++	case formats::NV12:
++		/*
++		 * Debayer to RGB888 line by line and convert pairs of lines to
++		 * NV12.
++		 */
++		nv12Output_ = true;
++		break;
+ 	case formats::XRGB8888:
+ 	case formats::ARGB8888:
+ 		addAlphaByte = true;
+@@ -561,7 +602,8 @@ int DebayerCpu::setDebayerFunctions(PixelFormat inputFormat,
+ 		return invalidFmt();
+ 	}
+ 
+-	if ((bayerFormat.bitDepth == 8 || bayerFormat.bitDepth == 10 || bayerFormat.bitDepth == 12) &&
++	if ((bayerFormat.bitDepth == 8 || bayerFormat.bitDepth == 10 ||
++	     bayerFormat.bitDepth == 12 || bayerFormat.bitDepth == 14) &&
+ 	    bayerFormat.packing == BayerFormat::Packing::None &&
+ 	    isStandardBayerOrder(bayerFormat.order)) {
+ 		switch (bayerFormat.bitDepth) {
+@@ -574,6 +616,9 @@ int DebayerCpu::setDebayerFunctions(PixelFormat inputFormat,
+ 		case 12:
+ 			SET_DEBAYER_METHODS(debayer12_BGBG_BGR888, debayer12_GRGR_BGR888)
+ 			break;
++		case 14:
++			SET_DEBAYER_METHODS(debayer14_BGBG_BGR888, debayer14_GRGR_BGR888)
++			break;
+ 		}
+ 		setupStandardBayerOrder(bayerFormat.order);
+ 		return 0;
+@@ -734,6 +779,13 @@ void DebayerCpuThread::configure(unsigned int yStart, unsigned int yEnd)
+ 		for (unsigned int i = 0; i <= inputConfig.patternSize.height; i++)
+ 			lineBuffers_[i].resize(lineBufferLength_);
+ 	}
++
++	for (std::vector<uint8_t> &line : rgbLines_) {
++		if (debayer_->nv12Output_)
++			line.resize(debayer_->window_.width * 3);
++		else
++			line.clear();
++	}
+ }
+ 
+ /*
+@@ -763,9 +815,14 @@ std::vector<PixelFormat> DebayerCpu::formats(PixelFormat inputFormat)
+ std::tuple<unsigned int, unsigned int>
+ DebayerCpu::strideAndFrameSize(const PixelFormat &outputFormat, const Size &size)
+ {
+-	/* round up to multiple of 8 for 64 bits alignment */
++	/*
++	 * Align lines to 64 bytes. This is the cache line size of most CPUs,
++	 * and the stride alignment of common buffer allocators (for instance
++	 * the dumb buffer backend of Android's minigbm), which lets
++	 * applications pass buffers from those allocators without a copy.
++	 */
+ 	const PixelFormatInfo &info = PixelFormatInfo::info(outputFormat);
+-	return std::make_tuple(info.stride(size.width, 0, 8), info.frameSize(size, 8));
++	return std::make_tuple(info.stride(size.width, 0, 64), info.frameSize(size, 64));
+ }
+ 
+ void DebayerCpuThread::setupInputMemcpy(const uint8_t *linePointers[])
+@@ -818,20 +875,23 @@ void DebayerCpuThread::memcpyNextLine(const uint8_t *linePointers[])
+  * \param[in] src The source buffer
+  * \param[in] dst The destination buffer
+  */
+-void DebayerCpuThread::process(uint32_t frame, const uint8_t *src, uint8_t *dst)
++void DebayerCpuThread::process(uint32_t frame, const uint8_t *src, uint8_t *dst,
++			       uint8_t *dstUV)
+ {
+ 	Rectangle &window = debayer_->window_;
+ 
+ 	/* Adjust src to top left corner of the window */
+ 	src += (window.y + yStart_) * debayer_->inputConfig_.stride +
+ 	       window.x * debayer_->inputConfig_.bpp / 8;
+-	/* Adjust dst for yStart_ */
++	/* Adjust dst for yStart_, which is even */
+ 	dst += yStart_ * debayer_->outputConfig_.stride;
++	if (dstUV)
++		dstUV += yStart_ / 2 * debayer_->outputConfig_.stride;
+ 
+ 	if (debayer_->inputConfig_.patternSize.height == 2)
+-		process2(frame, src, dst);
++		process2(frame, src, dst, dstUV);
+ 	else
+-		process4(frame, src, dst);
++		process4(frame, src, dst, dstUV);
+ 
+ 	debayer_->workPendingMutex_.lock();
+ 	debayer_->workPending_ &= ~(1 << threadIndex_);
+@@ -839,7 +899,35 @@ void DebayerCpuThread::process(uint32_t frame, const uint8_t *src, uint8_t *dst)
+ 	debayer_->workPendingCv_.notify_one();
+ }
+ 
+-void DebayerCpuThread::process2(uint32_t frame, const uint8_t *src, uint8_t *dst)
++/*
++ * Return where to write the RGB output of \a line (0 or 1) of the current pair
++ * of lines: the output buffer line \a dst for RGB formats, an intermediate line
++ * buffer for YUV formats.
++ */
++uint8_t *DebayerCpuThread::outputLine(unsigned int line, uint8_t *dst)
++{
++	return debayer_->nv12Output_ ? rgbLines_[line].data() : dst;
++}
++
++/*
++ * Complete the output of a pair of lines, the first of which is at \a dst in the
++ * output buffer. For NV12, convert the pair from the intermediate RGB line
++ * buffers and advance \a dstUV to the next chroma line.
++ */
++void DebayerCpuThread::finishLinePair(uint8_t *dst, uint8_t *&dstUV)
++{
++	if (!debayer_->nv12Output_)
++		return;
++
++	unsigned int stride = debayer_->outputConfig_.stride;
++
++	DebayerCpu::rgbToNv12(rgbLines_[0].data(), rgbLines_[1].data(),
++			      dst, dst + stride, dstUV, debayer_->window_.width);
++	dstUV += stride;
++}
++
++void DebayerCpuThread::process2(uint32_t frame, const uint8_t *src, uint8_t *dst,
++				uint8_t *dstUV)
+ {
+ 	unsigned int outputStride = debayer_->outputConfig_.stride;
+ 	unsigned int inputStride = debayer_->inputConfig_.stride;
+@@ -877,35 +965,38 @@ void DebayerCpuThread::process2(uint32_t frame, const uint8_t *src, uint8_t *dst
+ 		shiftLinePointers(linePointers, src);
+ 		memcpyNextLine(linePointers);
+ 		debayer_->stats_->processLine0(frame, y, linePointers, threadIndex_);
+-		debayer_->debayer0(dst, linePointers);
++		debayer_->debayer0(outputLine(0, dst), linePointers);
+ 		src += inputStride;
+-		dst += outputStride;
+ 
+ 		shiftLinePointers(linePointers, src);
+ 		memcpyNextLine(linePointers);
+-		debayer_->debayer1(dst, linePointers);
++		debayer_->debayer1(outputLine(1, dst + outputStride), linePointers);
+ 		src += inputStride;
+-		dst += outputStride;
++
++		finishLinePair(dst, dstUV);
++		dst += 2 * outputStride;
+ 	}
+ 
+ 	if (window.y == 0 && yEnd_ == window.height) {
+ 		shiftLinePointers(linePointers, src);
+ 		memcpyNextLine(linePointers);
+ 		debayer_->stats_->processLine0(frame, yEnd, linePointers, threadIndex_);
+-		debayer_->debayer0(dst, linePointers);
++		debayer_->debayer0(outputLine(0, dst), linePointers);
+ 		src += inputStride;
+-		dst += outputStride;
+ 
+ 		shiftLinePointers(linePointers, src);
+ 		/* next line may point outside of src, use prev. */
+ 		linePointers[2] = linePointers[0];
+-		debayer_->debayer1(dst, linePointers);
++		debayer_->debayer1(outputLine(1, dst + outputStride), linePointers);
+ 		src += inputStride;
+-		dst += outputStride;
++
++		finishLinePair(dst, dstUV);
++		dst += 2 * outputStride;
+ 	}
+ }
+ 
+-void DebayerCpuThread::process4(uint32_t frame, const uint8_t *src, uint8_t *dst)
++void DebayerCpuThread::process4(uint32_t frame, const uint8_t *src, uint8_t *dst,
++				uint8_t *dstUV)
+ {
+ 	unsigned int outputStride = debayer_->outputConfig_.stride;
+ 	unsigned int inputStride = debayer_->inputConfig_.stride;
+@@ -933,28 +1024,68 @@ void DebayerCpuThread::process4(uint32_t frame, const uint8_t *src, uint8_t *dst
+ 		shiftLinePointers(linePointers, src);
+ 		memcpyNextLine(linePointers);
+ 		debayer_->stats_->processLine0(frame, y, linePointers, threadIndex_);
+-		debayer_->debayer0(dst, linePointers);
++		debayer_->debayer0(outputLine(0, dst), linePointers);
+ 		src += inputStride;
+-		dst += outputStride;
+ 
+ 		shiftLinePointers(linePointers, src);
+ 		memcpyNextLine(linePointers);
+-		debayer_->debayer1(dst, linePointers);
++		debayer_->debayer1(outputLine(1, dst + outputStride), linePointers);
+ 		src += inputStride;
+-		dst += outputStride;
++
++		finishLinePair(dst, dstUV);
++		dst += 2 * outputStride;
+ 
+ 		shiftLinePointers(linePointers, src);
+ 		memcpyNextLine(linePointers);
+ 		debayer_->stats_->processLine2(frame, y, linePointers, threadIndex_);
+-		debayer_->debayer2(dst, linePointers);
++		debayer_->debayer2(outputLine(0, dst), linePointers);
+ 		src += inputStride;
+-		dst += outputStride;
+ 
+ 		shiftLinePointers(linePointers, src);
+ 		memcpyNextLine(linePointers);
+-		debayer_->debayer3(dst, linePointers);
++		debayer_->debayer3(outputLine(1, dst + outputStride), linePointers);
+ 		src += inputStride;
+-		dst += outputStride;
++
++		finishLinePair(dst, dstUV);
++		dst += 2 * outputStride;
++	}
++}
++
++/*
++ * Convert two lines of RGB888 (B, G, R in memory) to two NV12 luma lines and one
++ * interleaved chroma line, using the full range BT.601 encoding of the sYCC
++ * colour space. Chroma is computed from the average of each 2x2 block.
++ */
++void DebayerCpu::rgbToNv12(const uint8_t *rgb0, const uint8_t *rgb1,
++			   uint8_t *y0, uint8_t *y1, uint8_t *uv,
++			   unsigned int width)
++{
++	/* Coefficients in 1/65536 units */
++	constexpr int kYR = 19595, kYG = 38470, kYB = 7471;
++	constexpr int kCbR = -11059, kCbG = -21709, kCbB = 32768;
++	constexpr int kCrR = 32768, kCrG = -27439, kCrB = -5329;
++
++	auto luma = [](int r, int g, int b) {
++		return static_cast<uint8_t>((kYR * r + kYG * g + kYB * b + 32768) >> 16);
++	};
++
++	for (unsigned int x = 0; x < width; x += 2) {
++		const uint8_t *p0 = rgb0 + x * 3;
++		const uint8_t *p1 = rgb1 + x * 3;
++
++		y0[x] = luma(p0[2], p0[1], p0[0]);
++		y0[x + 1] = luma(p0[5], p0[4], p0[3]);
++		y1[x] = luma(p1[2], p1[1], p1[0]);
++		y1[x + 1] = luma(p1[5], p1[4], p1[3]);
++
++		/* Sums of the 2x2 block, chroma offset and rounding added */
++		const int b = p0[0] + p0[3] + p1[0] + p1[3];
++		const int g = p0[1] + p0[4] + p1[1] + p1[4];
++		const int r = p0[2] + p0[5] + p1[2] + p1[5];
++		constexpr int kOffset = (128 << 18) + (1 << 17);
++
++		uv[x] = std::clamp((kCbR * r + kCbG * g + kCbB * b + kOffset) >> 18, 0, 255);
++		uv[x + 1] = std::clamp((kCrR * r + kCrG * g + kCrB * b + kOffset) >> 18, 0, 255);
+ 	}
+ }
+ 
+@@ -1076,10 +1207,13 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ 	workPending_ = (1 << threads_.size()) - 1;
+ 	workPendingMutex_.unlock();
+ 
++	uint8_t *dstUV = nv12Output_ ? out.planes()[1].data() : nullptr;
++
+ 	for (auto &thread : threads_)
+ 		thread->invokeMethod(&DebayerCpuThread::process,
+ 				     ConnectionTypeQueued, frame,
+-				     in.planes()[0].data(), out.planes()[0].data());
++				     in.planes()[0].data(), out.planes()[0].data(),
++				     dstUV);
+ 
+ 	{
+ 		MutexLocker locker(workPendingMutex_);
+@@ -1088,7 +1222,8 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ 		});
+ 	}
+ 
+-	metadata.planes()[0].bytesused = out.planes()[0].size();
++	for (unsigned int i = 0; i < out.planes().size(); i++)
++		metadata.planes()[i].bytesused = out.planes()[i].size();
+ 
+ 	dmaSyncers.clear();
+ 
+diff --git a/src/libcamera/software_isp/debayer_cpu.h b/src/libcamera/software_isp/debayer_cpu.h
+index ae570893..8d0c6f98 100644
+--- a/src/libcamera/software_isp/debayer_cpu.h
++++ b/src/libcamera/software_isp/debayer_cpu.h
+@@ -102,6 +102,11 @@ private:
+ 	void debayer12_BGBG_BGR888(uint8_t *dst, const uint8_t *src[]);
+ 	template<bool addAlphaByte, bool ccmEnabled>
+ 	void debayer12_GRGR_BGR888(uint8_t *dst, const uint8_t *src[]);
++	/* unpacked 14-bit raw bayer format */
++	template<bool addAlphaByte, bool ccmEnabled>
++	void debayer14_BGBG_BGR888(uint8_t *dst, const uint8_t *src[]);
++	template<bool addAlphaByte, bool ccmEnabled>
++	void debayer14_GRGR_BGR888(uint8_t *dst, const uint8_t *src[]);
+ 	/* CSI-2 packed 10-bit raw bayer format (all the 4 orders) */
+ 	template<bool addAlphaByte, bool ccmEnabled>
+ 	void debayer10P_BGBG_BGR888(uint8_t *dst, const uint8_t *src[]);
+@@ -126,6 +131,9 @@ private:
+ 	int setDebayerFunctions(PixelFormat inputFormat,
+ 				PixelFormat outputFormat,
+ 				bool ccmEnabled);
++	static void rgbToNv12(const uint8_t *rgb0, const uint8_t *rgb1,
++			      uint8_t *y0, uint8_t *y1, uint8_t *uv,
++			      unsigned int width);
+ 	void updateGammaTable(const DebayerParams &params);
+ 	void updateLookupTables(const DebayerParams &params);
+ 
+@@ -147,6 +155,7 @@ private:
+ 	std::array<double, kGammaLookupSize> gammaTable_;
+ 	LookupTable gammaLut_;
+ 	bool ccmEnabled_;
++	bool nv12Output_;
+ 	DebayerParams params_;
+ 
+ 	debayerFn debayer0_;
+diff --git a/src/libcamera/software_isp/software_isp.cpp b/src/libcamera/software_isp/software_isp.cpp
+index 627625b4..d09f7f40 100644
+--- a/src/libcamera/software_isp/software_isp.cpp
++++ b/src/libcamera/software_isp/software_isp.cpp
+@@ -24,6 +24,7 @@
+ #include <libcamera/stream.h>
+ 
+ #include "libcamera/internal/bayer_format.h"
++#include "libcamera/internal/formats.h"
+ #include "libcamera/internal/framebuffer.h"
+ #include "libcamera/internal/software_isp/debayer_params.h"
+ 
+@@ -323,7 +324,15 @@ int SoftwareIsp::exportBuffers(const Stream *stream, unsigned int count,
+ 	if (stream == nullptr)
+ 		return -EINVAL;
+ 
+-	return dmaHeap_.exportBuffers(count, { debayer_->frameSize() }, buffers);
++	/* Allocate one plane per colour plane of the output format. */
++	const StreamConfiguration &cfg = stream->configuration();
++	const PixelFormatInfo &info = PixelFormatInfo::info(cfg.pixelFormat);
++	std::vector<unsigned int> planeSizes;
++
++	for (unsigned int i = 0; i < info.numPlanes(); i++)
++		planeSizes.push_back(info.planeSize(cfg.size.height, i, cfg.stride));
++
++	return dmaHeap_.exportBuffers(count, planeSizes, buffers);
+ }
+ 
+ /**
+@@ -412,6 +421,16 @@ void SoftwareIsp::stop()
+ 
+ 	ipa_->stop();
+ 
++	/*
++	 * Stopping an isolated IPA is a synchronous IPC call, which runs the
++	 * event loop of this thread while it waits: a frame captured in the
++	 * meantime is queued with queueBuffers(), and its processing posted
++	 * to the worker thread, which has stopped already. The message would
++	 * be dispatched when the thread starts again, with buffers that no
++	 * longer exist. Drop it, the buffers are cancelled below.
++	 */
++	ispWorkerThread_.removeMessages(debayer_.get());
++
+ 	for (auto buffer : queuedOutputBuffers_) {
+ 		buffer->_d()->cancel();
+ 		outputBufferReady.emit(buffer);
+diff --git a/src/libcamera/software_isp/swstats_cpu.cpp b/src/libcamera/software_isp/swstats_cpu.cpp
+index 74633815..d512377d 100644
+--- a/src/libcamera/software_isp/swstats_cpu.cpp
++++ b/src/libcamera/software_isp/swstats_cpu.cpp
+@@ -286,6 +286,32 @@ void SwStatsCpu::statsBGGR12Line0(const uint8_t *src[], SwIspStats &stats)
+ 	SWSTATS_FINISH_LINE_STATS()
+ }
+ 
++void SwStatsCpu::statsBGGR14Line0(const uint8_t *src[], SwIspStats &stats)
++{
++	const uint16_t *src0 = (const uint16_t *)src[1] + window_.x;
++	const uint16_t *src1 = (const uint16_t *)src[2] + window_.x;
++
++	SWSTATS_START_LINE_STATS(uint16_t)
++
++	if (swapLines_)
++		std::swap(src0, src1);
++
++	/* x += 4 sample every other 2x2 block */
++	for (unsigned int x = 0; x < window_.width; x += 4) {
++		b = src0[x];
++		g = src0[x + 1];
++		g2 = src1[x];
++		r = src1[x + 1];
++
++		g = (g + g2) / 2;
++
++		/* divide Y by 64 for 14 -> 8 bpp value */
++		SWSTATS_ACCUMULATE_LINE_STATS(64)
++	}
++
++	SWSTATS_FINISH_LINE_STATS()
++}
++
+ void SwStatsCpu::statsBGGR10PLine0(const uint8_t *src[], SwIspStats &stats)
+ {
+ 	const uint8_t *src0 = src[1] + window_.x * 5 / 4;
+@@ -507,6 +533,10 @@ int SwStatsCpu::configure(const StreamConfiguration &inputCfg, unsigned int stat
+ 			stats0_ = &SwStatsCpu::statsBGGR12Line0;
+ 			sumShift_ = 4;
+ 			return 0;
++		case 14:
++			stats0_ = &SwStatsCpu::statsBGGR14Line0;
++			sumShift_ = 6;
++			return 0;
+ 		}
+ 	}
+ 
