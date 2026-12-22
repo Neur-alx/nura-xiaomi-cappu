@@ -1,3 +1,12 @@
+From: Alex Novak <neur-alx@agentmail.to>
+Subject: [PATCH] v4l2: add MT21C caps and decoder-converter bin autoplugging
+
+Expose MediaTek MT21C tiled video format via video/x-mtk-mt21c so hardware
+decoders (v4l2h264dec/v4l2vp8dec/v4l2vp9dec) plug cleanly through v4l2convert
+with DMABuf import instead of bypassing into unsupported GL shader conversion.
+
+Signed-off-by: Alex Novak <neur-alx@agentmail.to>
+---
 --- a/sys/v4l2/gstv4l2object.h
 +++ b/sys/v4l2/gstv4l2object.h
 @@ -311,6 +311,8 @@

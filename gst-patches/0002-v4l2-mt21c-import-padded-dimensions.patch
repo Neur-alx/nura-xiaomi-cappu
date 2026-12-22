@@ -1,3 +1,11 @@
+From: Alex Novak <neur-alx@agentmail.to>
+Subject: [PATCH] v4l2: preserve visible crop when importing tiled MT21C buffers
+
+Compute padded height from tiled stride metadata during MT21C DMABuf import
+and keep visible crop dimensions aligned for downstream GL upload.
+
+Signed-off-by: Alex Novak <neur-alx@agentmail.to>
+---
 --- a/sys/v4l2/gstv4l2object.c	2026-12-21 23:00:03.780595067 +0100
 +++ b/sys/v4l2/gstv4l2object.c	2026-12-21 22:58:49.653631596 +0100
 @@ -5635,6 +5635,15 @@

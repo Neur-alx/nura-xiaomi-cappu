@@ -1,3 +1,14 @@
+From: Todd Chamberlain <todd.r.chamberlain@gmail.com>
+Subject: [PATCH] libcamera: add Mi Pad 3 (cappu) SoftISP and sensor support
+
+Linux-relevant SoftISP, sensor helper, and simple pipeline commits extracted
+from mipad3-mainline (hardware-libcamera.commits) and adapted to libcamera
+v0.8.0 (unpacked 14-bit Bayer, mtk-seninf SoftISP enablement, TestPatternMode,
+S5K3L8/S5K5E8 properties and helpers, NV12 CPU debayer with 64-byte line
+alignment, FrameBuffer metadata init, and cancelled/error request handling).
+
+Adapted-for-v0.8.0-by: Alex Novak <neur-alx@agentmail.to>
+---
 diff --git a/include/libcamera/internal/software_isp/swstats_cpu.h b/include/libcamera/internal/software_isp/swstats_cpu.h
 index 55187092..9695e772 100644
 --- a/include/libcamera/internal/software_isp/swstats_cpu.h
@@ -26,7 +37,7 @@ diff --git a/src/ipa/libipa/camera_sensor_helper.cpp b/src/ipa/libipa/camera_sen
 index c5c8a447..7f7646da 100644
 --- a/src/ipa/libipa/camera_sensor_helper.cpp
 +++ b/src/ipa/libipa/camera_sensor_helper.cpp
-@@ -958,6 +958,32 @@ public:
+@@ -958,6 +958,30 @@ public:
  };
  REGISTER_CAMERA_SENSOR_HELPER(CameraSensorHelperOv13858, "ov13858")
  
@@ -38,7 +49,7 @@ index c5c8a447..7f7646da 100644
 +		/* 64 at 10 bits, register 0x0204 holds 32 * gain. */
 +		blackLevel_ = 4096;
 +		gain_ = AnalogueGainLinear{ 1, 0, 0, 32 };
-++	}
++	}
 +};
 +REGISTER_CAMERA_SENSOR_HELPER("s5k3l8", CameraSensorHelperS5k3l8)
 +
@@ -50,7 +61,7 @@ index c5c8a447..7f7646da 100644
 +		/* 64 at 10 bits, register 0x0204 holds 32 * gain. */
 +		blackLevel_ = 4096;
 +		gain_ = AnalogueGainLinear{ 1, 0, 0, 32 };
-++	}
++	}
 +};
 +REGISTER_CAMERA_SENSOR_HELPER("s5k5e8", CameraSensorHelperS5k5e8)
 +
