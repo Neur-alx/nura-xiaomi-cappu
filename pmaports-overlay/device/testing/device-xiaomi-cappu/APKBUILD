@@ -39,7 +39,8 @@ source="
 	modules-initfs
 	90-xiaomi-cappu.conf
 	90-xiaomi-cappu.sh
-	greetd-90-xiaomi-cappu.conf
+	cappu-greetd-config.toml
+	greetd-zz-xiaomi-cappu.conf
 	coredump-90-xiaomi-cappu.conf
 	powervr-bigstack.c
 	61-sensor-xiaomi-cappu.hwdb
@@ -51,6 +52,8 @@ source="
 	HiFi.conf
 	cappu-button-backlight
 	cappu-button-backlight.service
+	cappu-resize-root
+	cappu-resize-root.service
 	cappu-charger-init
 	cappu-charger-guard.service
 	cappu-charger-guard.timer
@@ -85,8 +88,11 @@ package() {
 	install -Dm644 "$srcdir/90-xiaomi-cappu.sh" \
 		"$pkgdir/etc/profile.d/90-xiaomi-cappu.sh"
 
-	install -Dm644 "$srcdir/greetd-90-xiaomi-cappu.conf" \
-		"$pkgdir/etc/systemd/system/greetd.service.d/90-xiaomi-cappu.conf"
+	install -Dm644 "$srcdir/cappu-greetd-config.toml" \
+		"$pkgdir/etc/greetd/cappu-config.toml"
+
+	install -Dm644 "$srcdir/greetd-zz-xiaomi-cappu.conf" \
+		"$pkgdir/etc/systemd/system/greetd.service.d/zz-xiaomi-cappu.conf"
 
 	install -Dm644 "$srcdir/coredump-90-xiaomi-cappu.conf" \
 		"$pkgdir/etc/systemd/coredump.conf.d/90-xiaomi-cappu.conf"
@@ -109,9 +115,17 @@ package() {
 	install -Dm644 "$srcdir/cappu-button-backlight.service" \
 		"$pkgdir/usr/lib/systemd/system/cappu-button-backlight.service"
 
+	install -Dm755 "$srcdir/cappu-resize-root" \
+		"$pkgdir/usr/libexec/cappu-resize-root"
+
+	install -Dm644 "$srcdir/cappu-resize-root.service" \
+		"$pkgdir/usr/lib/systemd/system/cappu-resize-root.service"
+
 	mkdir -p "$pkgdir/etc/systemd/system/multi-user.target.wants"
 	ln -s /usr/lib/systemd/system/cappu-button-backlight.service \
 		"$pkgdir/etc/systemd/system/multi-user.target.wants/cappu-button-backlight.service"
+	ln -s /usr/lib/systemd/system/cappu-resize-root.service \
+		"$pkgdir/etc/systemd/system/multi-user.target.wants/cappu-resize-root.service"
 
 	install -Dm644 "$srcdir/phoc.ini" \
 		"$pkgdir/etc/phosh/phoc.ini"
@@ -190,7 +204,8 @@ ce8748ab1850b2a35e4dbb53c4175c767110ce83575365f5b40f57fe5d5fac6416eef859aef1c001
 4052f0a63cf6b1fd41de9735a0e85b9953ecb9522e4e29c845674dde97f9b17e60ab05ccb556bd838c6923f3a6bcf0ca30d881c774573f31d7be9d2e46db809a  modules-initfs
 7cc600855037536c0ce98b62983508436c6461b5061c35d234f5f48dd300b5182989f46edc75e2639735a8e4c9b1e69df65a58be04253368bd546af44ea8306b  90-xiaomi-cappu.conf
 27facfb5abacbbb082696e89ef93674cea9d92636d3249d1e7b6ca0821496bea1e9acc04408d27c6b54ae2ea1866fa5a6ac99cae20fc2dfb3ce5ad5380b758de  90-xiaomi-cappu.sh
-affdedd55a59cca2f51e1aa19f0e6add786d13c7803c5c2de8d6e24b14dc6e50534da76f9a8c462fe627b0b5ebb937a45df824f32e8ab2d650f95cf5f752458c  greetd-90-xiaomi-cappu.conf
+9e82fb08fb77ac16e2fb9559e409bf11675dacdcebb27faed9f9f879186eb27b2c6760699858d147e6f4f3c2f2bf73bfa91ab0e85039b8eaaed8ce095233c633  cappu-greetd-config.toml
+b15495134d418cfbd7098cb3f556a520fd8e9d2b478ce7e3501e2d9d26cd93b5ad6367baf0367d98323d45b6c7fcbaa98003f4359b35d945abe81f3dd7d4683d  greetd-zz-xiaomi-cappu.conf
 dc22c917b952d552a154a1b750881ddddb4fa29909797fcbd67a0e7a10fe4405cdcb791d1e757451a5665cdc936a828cbca02b4e7da8fe36a7394aef11e6d2fb  coredump-90-xiaomi-cappu.conf
 03452d35b046f6ea0ae76571d13575972c9aa1045c0b0589acce1dfff14268cea4e3175394e665494312978aa5dc8b2041db94bb3d8c8df9977c613da426f65b  powervr-bigstack.c
 ddda4a8216eab9829e73bf3b001c6735fbec5b653f2e483c8599c13ba7e7ba317c335f437db73390bddc1ef0dba1e15fb0b2177ba19eb593fbee7056907f562b  61-sensor-xiaomi-cappu.hwdb
@@ -202,6 +217,8 @@ d9ca619ad254b60de13583883bac8abec7409a442eb7aa6d4ac8269a6974def9f604182447f736c5
 2857b5854946d40d944bbd80f714adff3d3062c38e60790b3b75c3576be159f4334ec1176425b5721e53f6e9c19a0a8eb51bef5126474c303ccd90df0a0fbf29  HiFi.conf
 281c35d164168f5259f7c813628ff5999bc46ae37776bab731ed32b6eda86c14c4b7ac8481ad7ea66339143da1898c278a32a1c26178d735af360140f63e614d  cappu-button-backlight
 60e88970c00dd6893401c2848a2f41e399b6f9f23e0d759ebe250248509a2f38677cf5342885164ba06a33af4d5164557e94945e26af0ab77ed471c1ec3db80c  cappu-button-backlight.service
+81111798728ef6430129bed348fffb98e5f6b8f5de6f2672632f6e824f37a3121abd0a2ef3bf6ec2bcec457186e5f7d40e1b5456980867c3f4d909a6192eb090  cappu-resize-root
+e58e2d620b7a70e26b92185d9e560996be42ca97eca475543ae58cf75d34d04d6b19d39bf128ef8020e1af748c4267ff4bc7cf7b8d5e5ad535fe1c8eca479957  cappu-resize-root.service
 2d2e1470056397bdd1229bacc8ec58a1816b74437516ccab1e7d6950d37f4a0200e09e414b1f4ccf0593d85b0a488f0f89e8fc1e95f4cdd950e791ebce202a4f  cappu-charger-init
 957ad386e91f8f17eff4863d38d4cbe3721bc40a1d86c70b136b730be09e0da0effdefa3553beaba919dfd5aef1d884740d78b1e4cb1688d42bf6209129d4f80  cappu-charger-guard.service
 5d5250b08d76a7c2e92b0050c71d7d7bdd04d88371d771dac7f344b4fb87da87f127fbb2c1134033da351c93489f708fdcaf690a5fb93a09fc533fcfcc7f1ccd  cappu-charger-guard.timer
@@ -214,6 +231,6 @@ a067e59144bfe5fb33f58ceacb4ddabbc6cc75003a6ec33375ebd4c7f2a12cd4e83a162b2124c213
 7279c72c81679b8ec239d8ead9b1a24933e524cc5944ed343afc7182c2ce72ba08fc140b52d00842bd05297ffe6c284aef96ace6b70562df76bf6579c4498f67  s5k3l8.yaml
 95ee1f08f7ce9433d475cc94e0ece818cf0c7d7f90cb2aab37f970b2883d01cae814eb7625c2ecaac657aca73f7fead838b9e0afefb235301e5ab436d955faf7  sshd.pam
 8bc42549c80781ded6b9e95f8b16354e3bde5a75f4d9f2f903f236cd239290879e40c5df4cbdfceaed7f7386c26d100f90ca39f574a3828f65ac2505bf2ce678  flatpak-global-override
-ead7be031b007c637312efd6d8d13a6babd1f9dfdf5a0fe95d33a7572d8cf782d485828c7287a5dd59382738d81a8ce6b32c0f4243e6cd138731ee1df521f6f0  cappu-uclamp-ui
+51d5f435bd2b8a18415e0c5f3fcc5332076ee67ce861d37398d5d1914f46a8c0e1bce5ca3713b97851888d17dd05aa20461d8f5ad8885aca6939877406b9bd61  cappu-uclamp-ui
 8f5909d14187515cfab41a3a1a990414c7fcec8390bab7542f846025219a84c458a3d31a9b8cd5ffa6eae5f8e184bc544f44d7e22777482b4add115e301c3c45  org.gnome.Showtime.desktop
 "

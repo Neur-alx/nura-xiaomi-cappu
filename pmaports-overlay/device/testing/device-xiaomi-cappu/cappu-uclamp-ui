@@ -57,14 +57,24 @@ for slice in session.slice app.slice; do
 done
 
 # Apply uclamp.min=65% directly to fresh phoc compositor(s) and session scope
-for pid in $(find_fresh_phoc); do
-	if command -v uclampset >/dev/null 2>&1; then
-		uclampset -m "$UCLAMP_VAL" -a -p "$pid" >/dev/null 2>&1 || \
-			uclampset -m "$UCLAMP_VAL" -p "$pid" >/dev/null 2>&1 || \
-			echo "warn: uclampset failed for phoc pid $pid" >&2
-	fi
-	cg="$(awk -F: '/^0::/{print $3}' "/proc/$pid/cgroup" 2>/dev/null || true)"
-	if [ -n "$cg" ] && [ -w "/sys/fs/cgroup${cg}/cpu.uclamp.min" ]; then
-		echo "$UCLAMP_PCT" > "/sys/fs/cgroup${cg}/cpu.uclamp.min" 2>/dev/null || true
-	fi
-done
+apply_phoc() {
+	for pid in $(find_fresh_phoc); do
+		if command -v uclampset >/dev/null 2>&1; then
+			uclampset -m "$UCLAMP_VAL" -a -p "$pid" >/dev/null 2>&1 || \
+				uclampset -m "$UCLAMP_VAL" -p "$pid" >/dev/null 2>&1 || \
+				echo "warn: uclampset failed for phoc pid $pid" >&2
+		fi
+		cg="$(awk -F: '/^0::/{print $3}' "/proc/$pid/cgroup" 2>/dev/null || true)"
+		if [ -n "$cg" ] && [ -w "/sys/fs/cgroup${cg}/cpu.uclamp.min" ]; then
+			echo "$UCLAMP_PCT" > "/sys/fs/cgroup${cg}/cpu.uclamp.min" 2>/dev/null || true
+		fi
+	done
+}
+
+first_pids="$(find_fresh_phoc)"
+apply_phoc
+sleep 1.5 2>/dev/null || sleep 2
+second_pids="$(find_fresh_phoc)"
+if [ -n "$second_pids" ] && [ "$second_pids" != "$first_pids" ]; then
+	apply_phoc
+fi

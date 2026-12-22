@@ -1,0 +1,36 @@
+#!/bin/sh
+set -u
+
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+THRESHOLD_BYTES=67108864
+
+SRC="$(findmnt -n -o SOURCE / 2>/dev/null)" || exit 0
+[ -n "$SRC" ] && [ -b "$SRC" ] || exit 0
+
+FSTYPE="$(findmnt -n -o FSTYPE / 2>/dev/null)" || exit 0
+[ "$FSTYPE" = "ext4" ] || exit 0
+
+BLK_BYTES="$(blockdev --getsize64 "$SRC" 2>/dev/null)" || exit 0
+FS_GEOM="$(dumpe2fs -h "$SRC" 2>/dev/null | awk -F: '
+	/^Block count:/ { gsub(/[[:space:]]/, "", $2); c = $2 }
+	/^Block size:/  { gsub(/[[:space:]]/, "", $2); s = $2 }
+	END { if (c != "" && s != "") print c, s }
+')"
+[ -n "$FS_GEOM" ] || exit 0
+set -- $FS_GEOM
+[ "$#" -eq 2 ] || exit 0
+FS_BLKS="$1"
+FS_BS="$2"
+
+case "$BLK_BYTES:$FS_BLKS:$FS_BS" in
+	""|*:*:) exit 0 ;;
+	*[!0-9:]*) exit 0 ;;
+esac
+
+FS_BYTES=$((FS_BLKS * FS_BS))
+DIFF=$((BLK_BYTES - FS_BYTES))
+
+if [ "$DIFF" -gt "$THRESHOLD_BYTES" ]; then
+	exec resize2fs "$SRC"
+fi
+exit 0

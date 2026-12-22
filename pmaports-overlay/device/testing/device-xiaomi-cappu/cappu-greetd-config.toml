@@ -1,0 +1,10 @@
+[terminal]
+vt = 7
+
+[default_session]
+command = "systemd-cat phosh-session"
+user = "user"
+
+[initial_session]
+command = "systemd-cat phosh-session"
+user = "user"

@@ -1,0 +1,11 @@
+[Unit]
+Description=Expand ext4 root filesystem to fill partition
+After=local-fs.target systemd-remount-fs.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/cappu-resize-root
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
