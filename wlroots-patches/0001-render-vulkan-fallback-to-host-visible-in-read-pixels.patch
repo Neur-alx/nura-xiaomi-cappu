@@ -1,29 +1,30 @@
-From f5537c8ac275770dca6c5773f2a08a1de961f031 Mon Sep 17 00:00:00 2001
+From a570573c5acb833d8ea6c79816ae3f027d1a324a Mon Sep 17 00:00:00 2001
 From: Alex Novak <neur-alx@agentmail.to>
 Date: Sun, 20 Dec 2026 19:38:33 +0100
-Subject: [PATCH] render/vulkan: fall back to HOST_VISIBLE memory in
+Subject: [PATCH] render/vulkan: fall back to HOST_VISIBLE | HOST_COHERENT in
  read_pixels
 
 VK_MEMORY_PROPERTY_HOST_CACHED_BIT is optional in Vulkan. Drivers that only expose uncached HOST_VISIBLE memory types (such as Mesa PowerVR on GX6250) fail with "could not find adequate memory type" when reading back pixels for screencopy or thumbnails.
 
-Prefer HOST_VISIBLE | HOST_CACHED and fall back to HOST_VISIBLE before failing. vulkan_read_pixels() already calls vkInvalidateMappedMemoryRanges() with offset 0 and VK_WHOLE_SIZE before reading the mapped memory, which is valid for non-coherent host-visible allocations as well.
+Prefer HOST_VISIBLE | HOST_CACHED and fall back to HOST_VISIBLE | HOST_COHERENT before failing. Vulkan guarantees at least one HOST_VISIBLE | HOST_COHERENT memory type, and vulkan_read_pixels() also calls vkInvalidateMappedMemoryRanges() with offset 0 and VK_WHOLE_SIZE before reading the mapped memory.
 
 Signed-off-by: Alex Novak <neur-alx@agentmail.to>
 ---
- render/vulkan/renderer.c | 5 +++++
- 1 file changed, 5 insertions(+)
+ render/vulkan/renderer.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
 
 diff --git a/render/vulkan/renderer.c b/render/vulkan/renderer.c
-index 566dd59..2ea0d2a 100644
+index 566dd59..4482b2c 100644
 --- a/render/vulkan/renderer.c
 +++ b/render/vulkan/renderer.c
-@@ -1395,6 +1395,11 @@ bool vulkan_read_pixels(struct wlr_vk_renderer *vk_renderer,
+@@ -1395,6 +1395,12 @@ bool vulkan_read_pixels(struct wlr_vk_renderer *vk_renderer,
  				VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
  				VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
  				mem_reqs.memoryTypeBits);
 +		if (mem_type < 0) {
 +			mem_type = vulkan_find_mem_type(vk_renderer->dev,
-+					VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
++					VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
++					VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
 +					mem_reqs.memoryTypeBits);
 +		}
  		if (mem_type < 0) {
