@@ -1,0 +1,115 @@
+From 7b03ac505d436766f9af430ce69de95b03af8858 Mon Sep 17 00:00:00 2001
+From: Alex Novak <neur-alx@agentmail.to>
+Date: Tue, 22 Dec 2026 01:18:07 +0100
+Subject: [PATCH] media: i2c: s5k3l8, s5k5e8: guard power on/off with powered
+ flag
+
+Track sensor power state with a bool powered flag so duplicate power-on
+or power-off transitions across resume cannot unbalance regulators or
+clocks.
+---
+ drivers/media/i2c/s5k3l8.c | 10 ++++++++++
+ drivers/media/i2c/s5k5e8.c | 10 ++++++++++
+ 2 files changed, 20 insertions(+)
+
+diff --git a/drivers/media/i2c/s5k3l8.c b/drivers/media/i2c/s5k3l8.c
+index 7a6ca41e1..baa0ee50f 100644
+--- a/drivers/media/i2c/s5k3l8.c
++++ b/drivers/media/i2c/s5k3l8.c
+@@ -761,6 +761,7 @@ struct s5k3l8 {
+ 	bool reset_before_mclk;
+ 	/* Firmware patch and init table written since the last power-on */
+ 	bool initialized;
++	bool powered;
+ };
+ 
+ static int s5k3l8_set_test_pattern(struct s5k3l8 *s5k3l8,
+@@ -1308,6 +1309,9 @@ static int s5k3l8_power_on(struct device *dev)
+ 	struct s5k3l8 *s5k3l8 = to_s5k3l8(sd);
+ 	int i, ret;
+ 
++	if (s5k3l8->powered)
++		return 0;
++
+ 	s5k3l8->initialized = false;
+ 
+ 	/*
+@@ -1349,6 +1353,8 @@ static int s5k3l8_power_on(struct device *dev)
+ 	/* Stock: 1 ms after MCLK, then 10 ms before the first access */
+ 	fsleep(11000);
+ 
++	s5k3l8->powered = true;
++
+ 	return 0;
+ 
+ assert_reset:
+@@ -1368,6 +1374,9 @@ static int s5k3l8_power_off(struct device *dev)
+ 	struct s5k3l8 *s5k3l8 = to_s5k3l8(sd);
+ 	int i;
+ 
++	if (!s5k3l8->powered)
++		return 0;
++
+ 	/* Stock power list backwards, each step followed by the delay before it */
+ 	if (s5k3l8->reset_before_mclk) {
+ 		clk_disable(s5k3l8->mclk);
+@@ -1390,6 +1399,7 @@ static int s5k3l8_power_off(struct device *dev)
+ 		clk_unprepare(s5k3l8->mclk);
+ 
+ 	s5k3l8->initialized = false;
++	s5k3l8->powered = false;
+ 
+ 	return 0;
+ }
+diff --git a/drivers/media/i2c/s5k5e8.c b/drivers/media/i2c/s5k5e8.c
+index 10696ab9d..39fc2bc11 100644
+--- a/drivers/media/i2c/s5k5e8.c
++++ b/drivers/media/i2c/s5k5e8.c
+@@ -156,6 +156,7 @@ struct s5k5e8 {
+ 	const struct s5k5e8_mode *mode;
+ 	/* Init table written since the last power-on */
+ 	bool initialized;
++	bool powered;
+ };
+ 
+ /* Stock sensor_init, register meanings unknown */
+@@ -928,6 +929,9 @@ static int s5k5e8_power_on(struct device *dev)
+ 	unsigned int i;
+ 	int ret;
+ 
++	if (s5k5e8->powered)
++		return 0;
++
+ 	s5k5e8->initialized = false;
+ 
+ 	ret = clk_prepare(s5k5e8->mclk);
+@@ -958,6 +962,8 @@ static int s5k5e8_power_on(struct device *dev)
+ 	/* 1 ms after MCLK plus 10 ms for the supplies to settle, stock values */
+ 	usleep_range(11000, 12000);
+ 
++	s5k5e8->powered = true;
++
+ 	return 0;
+ 
+ assert_gpios:
+@@ -977,6 +983,9 @@ static int s5k5e8_power_off(struct device *dev)
+ 	struct s5k5e8 *s5k5e8 = to_s5k5e8(sd);
+ 	unsigned int i;
+ 
++	if (!s5k5e8->powered)
++		return 0;
++
+ 	clk_disable(s5k5e8->mclk);
+ 	usleep_range(1000, 1100);
+ 	gpiod_set_value_cansleep(s5k5e8->reset_gpio, 1);
+@@ -991,6 +1000,7 @@ static int s5k5e8_power_off(struct device *dev)
+ 
+ 	clk_unprepare(s5k5e8->mclk);
+ 	s5k5e8->initialized = false;
++	s5k5e8->powered = false;
+ 
+ 	return 0;
+ }
+-- 
+2.56.1
+

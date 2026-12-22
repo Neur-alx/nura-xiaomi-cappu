@@ -1,0 +1,973 @@
+From b5ce73d7a0e76979064b28ef03f07c4e4565f22e Mon Sep 17 00:00:00 2001
+From: Alex Novak <neur-alx@agentmail.to>
+Date: Tue, 22 Dec 2026 01:18:08 +0100
+Subject: [PATCH] media: mediatek: vcodec/vpu/mdp & mtu3: #52 runtime and
+ decoder fixes
+
+Return an empty V4L2_BUF_FLAG_LAST buffer on stateful resolution
+change, restore SPM_POWERON_CONFIG_SET for MD32 SRAM power-on, keep
+non-blocking decoder/MDP/videobuf2 behavior, and defer U3D_DEVICE_CONF
+write until after usb_gadget_set_state() in mtu3.
+---
+ .../media/common/videobuf2/videobuf2-core.c   | 177 ++++++++++++------
+ .../platform/mediatek/mdp/mtk_mdp_comp.h      |   1 +
+ .../platform/mediatek/mdp/mtk_mdp_core.c      | 106 +++++++++--
+ .../platform/mediatek/mdp/mtk_mdp_core.h      |   2 +
+ .../media/platform/mediatek/mdp/mtk_mdp_m2m.c |  56 ++----
+ .../mediatek/vcodec/decoder/mtk_vcodec_dec.c  |  19 +-
+ .../vcodec/decoder/mtk_vcodec_dec_drv.h       |  13 +-
+ .../vcodec/decoder/mtk_vcodec_dec_stateful.c  |  44 ++++-
+ .../vcodec/decoder/vdec/vdec_vp9_if.c         |   3 +-
+ drivers/media/platform/mediatek/vpu/mtk_vpu.c |  34 ++--
+ drivers/usb/mtu3/mtu3_gadget_ep0.c            |  15 +-
+ 11 files changed, 326 insertions(+), 144 deletions(-)
+
+diff --git a/drivers/media/common/videobuf2/videobuf2-core.c b/drivers/media/common/videobuf2/videobuf2-core.c
+index ec16c7eb8..61b49073a 100644
+--- a/drivers/media/common/videobuf2/videobuf2-core.c
++++ b/drivers/media/common/videobuf2/videobuf2-core.c
+@@ -431,6 +431,9 @@ static void init_buffer_cache_hints(struct vb2_queue *q, struct vb2_buffer *vb)
+  * @q:	pointer to &struct vb2_queue with videobuf2 queue.
+  * @vb:	pointer to &struct vb2_buffer to be added to the queue.
+  * @index: index where add vb2_buffer in the queue
++ *
++ * The buffer is stored in @q->bufs[] but remains invisible to vb2_get_buffer()
++ * until published with vb2_queue_publish_buffers().
+  */
+ static void vb2_queue_add_buffer(struct vb2_queue *q, struct vb2_buffer *vb, unsigned int index)
+ {
+@@ -439,7 +442,31 @@ static void vb2_queue_add_buffer(struct vb2_queue *q, struct vb2_buffer *vb, uns
+ 	q->bufs[index] = vb;
+ 	vb->index = index;
+ 	vb->vb2_queue = q;
+-	set_bit(index, q->bufs_bitmap);
++}
++
++/**
++ * vb2_queue_publish_buffers() - publish buffers staged by __vb2_queue_alloc()
++ * @q:		pointer to &struct vb2_queue with videobuf2 queue.
++ * @start:	index of the first buffer to publish.
++ * @count:	number of buffers to publish.
++ *
++ * Set the @q->bufs_bitmap bits of the @count fully initialized buffers that
++ * __vb2_queue_alloc() stored in @q->bufs[] starting at @start, which makes
++ * them visible to vb2_get_buffer().
++ */
++static void vb2_queue_publish_buffers(struct vb2_queue *q, unsigned int start,
++				      unsigned int count)
++{
++	unsigned int i;
++
++	lockdep_assert_held(&q->mmap_lock);
++
++	for (i = start; i < start + count; i++) {
++		if (WARN_ON(i >= q->max_num_buffers || !q->bufs[i] ||
++			    test_bit(i, q->bufs_bitmap)))
++			continue;
++		set_bit(i, q->bufs_bitmap);
++	}
+ }
+ 
+ /**
+@@ -460,6 +487,11 @@ static void vb2_queue_remove_buffer(struct vb2_buffer *vb)
+  * @first_index: index of the first created buffer, all newly allocated buffers
+  *		 have indices in the range [first_index..first_index+count-1]
+  *
++ * The allocated buffers are stored in q->bufs[] but not published in
++ * q->bufs_bitmap: the caller must either publish them with
++ * vb2_queue_publish_buffers() or free them with __vb2_queue_free(), both under
++ * q->mmap_lock.
++ *
+  * Returns the number of buffers successfully allocated.
+  */
+ static int __vb2_queue_alloc(struct vb2_queue *q, enum vb2_memory memory,
+@@ -562,7 +594,8 @@ static void __vb2_free_mem(struct vb2_queue *q, unsigned int start, unsigned int
+ 	struct vb2_buffer *vb;
+ 
+ 	for (i = start; i < start + count; i++) {
+-		vb = vb2_get_buffer(q, i);
++		/* See __vb2_queue_free() for why vb2_get_buffer() isn't used */
++		vb = q->bufs[i];
+ 		if (!vb)
+ 			continue;
+ 
+@@ -580,6 +613,11 @@ static void __vb2_free_mem(struct vb2_queue *q, unsigned int start, unsigned int
+  * __vb2_queue_free() - free @count buffers from @start index of the queue - video memory and
+  * related information, if no buffers are left return the queue to an
+  * uninitialized state. Might be called even if the queue has already been freed.
++ *
++ * Buffers are looked up directly in q->bufs[] instead of through
++ * vb2_get_buffer() so that buffers staged by __vb2_queue_alloc() that were
++ * never published in q->bufs_bitmap (because a later .queue_setup() call
++ * rejected the allocated number of buffers) are freed as well.
+  */
+ static void __vb2_queue_free(struct vb2_queue *q, unsigned int start, unsigned int count)
+ {
+@@ -587,9 +625,13 @@ static void __vb2_queue_free(struct vb2_queue *q, unsigned int start, unsigned i
+ 
+ 	lockdep_assert_held(&q->mmap_lock);
+ 
++	/* q->bufs is NULL until vb2_core_allocated_buffers_storage() runs */
++	if (!q->bufs)
++		return;
++
+ 	/* Call driver-provided cleanup function for each buffer, if provided */
+ 	for (i = start; i < start + count; i++) {
+-		struct vb2_buffer *vb = vb2_get_buffer(q, i);
++		struct vb2_buffer *vb = q->bufs[i];
+ 
+ 		if (vb && vb->planes[0].mem_priv)
+ 			call_void_vb_qop(vb, buf_cleanup, vb);
+@@ -624,7 +666,7 @@ static void __vb2_queue_free(struct vb2_queue *q, unsigned int start, unsigned i
+ 		q->cnt_unprepare_streaming = 0;
+ 	}
+ 	for (i = start; i < start + count; i++) {
+-		struct vb2_buffer *vb = vb2_get_buffer(q, i);
++		struct vb2_buffer *vb = q->bufs[i];
+ 		bool unbalanced;
+ 
+ 		if (!vb)
+@@ -676,7 +718,7 @@ static void __vb2_queue_free(struct vb2_queue *q, unsigned int start, unsigned i
+ 
+ 	/* Free vb2 buffers */
+ 	for (i = start; i < start + count; i++) {
+-		struct vb2_buffer *vb = vb2_get_buffer(q, i);
++		struct vb2_buffer *vb = q->bufs[i];
+ 
+ 		if (!vb)
+ 			continue;
+@@ -1000,14 +1042,16 @@ int vb2_core_reqbufs(struct vb2_queue *q, enum vb2_memory memory,
+ 
+ 	if (ret < 0) {
+ 		/*
+-		 * Note: __vb2_queue_free() will subtract 'allocated_buffers'
+-		 * from already queued buffers and it will reset q->memory to
++		 * Note: the buffers allocated by __vb2_queue_alloc() were never
++		 * published in q->bufs_bitmap, __vb2_queue_free() frees them
++		 * straight from q->bufs[] and resets q->memory to
+ 		 * VB2_MEMORY_UNKNOWN.
+ 		 */
+ 		__vb2_queue_free(q, first_index, allocated_buffers);
+ 		mutex_unlock(&q->mmap_lock);
+ 		return ret;
+ 	}
++	vb2_queue_publish_buffers(q, first_index, allocated_buffers);
+ 	mutex_unlock(&q->mmap_lock);
+ 
+ 	/*
+@@ -1125,14 +1169,16 @@ int vb2_core_create_bufs(struct vb2_queue *q, enum vb2_memory memory,
+ 
+ 	if (ret < 0) {
+ 		/*
+-		 * Note: __vb2_queue_free() will subtract 'allocated_buffers'
+-		 * from already queued buffers and it will reset q->memory to
+-		 * VB2_MEMORY_UNKNOWN.
++		 * Note: the buffers allocated by __vb2_queue_alloc() were never
++		 * published in q->bufs_bitmap, __vb2_queue_free() frees them
++		 * straight from q->bufs[] and resets q->memory to
++		 * VB2_MEMORY_UNKNOWN if no buffers are left.
+ 		 */
+ 		__vb2_queue_free(q, *first_index, allocated_buffers);
+ 		mutex_unlock(&q->mmap_lock);
+ 		return -ENOMEM;
+ 	}
++	vb2_queue_publish_buffers(q, *first_index, allocated_buffers);
+ 	mutex_unlock(&q->mmap_lock);
+ 
+ 	/*
+@@ -1443,6 +1489,8 @@ static int __prepare_dmabuf(struct vb2_buffer *vb)
+ 		}
+ 
+ 		for (plane = 0; plane < vb->num_planes; ++plane) {
++			unsigned int max_length = planes[plane].length;
++
+ 			/*
+ 			 * This is an optimization to reduce dma_buf attachment/mapping.
+ 			 * When the same dma_buf is used for multiple planes, there is no need
+@@ -1454,6 +1502,8 @@ static int __prepare_dmabuf(struct vb2_buffer *vb)
+ 					vb->planes[plane].dbuf_duplicated = true;
+ 					vb->planes[plane].dbuf = vb->planes[i].dbuf;
+ 					vb->planes[plane].mem_priv = vb->planes[i].mem_priv;
++					/* Reference transferred to vb->planes[plane] */
++					planes[plane].dbuf = NULL;
+ 					break;
+ 				}
+ 			}
+@@ -1461,20 +1511,33 @@ static int __prepare_dmabuf(struct vb2_buffer *vb)
+ 			if (vb->planes[plane].dbuf_duplicated)
+ 				continue;
+ 
++			/*
++			 * Find the maximum length among all planes sharing
++			 * this dma_buf and alloc_dev so that attach_dmabuf()
++			 * and map_dmabuf() validate the full required size.
++			 */
++			for (i = plane + 1; i < vb->num_planes; ++i) {
++				if (planes[i].dbuf == planes[plane].dbuf &&
++				    q->alloc_devs[i] == q->alloc_devs[plane])
++					max_length = max(max_length, planes[i].length);
++			}
++
+ 			/* Acquire each plane's memory */
+ 			mem_priv = call_ptr_memop(attach_dmabuf,
+ 						  vb,
+ 						  q->alloc_devs[plane] ? : q->dev,
+ 						  planes[plane].dbuf,
+-						  planes[plane].length);
++						  max_length);
+ 			if (IS_ERR(mem_priv)) {
+ 				dprintk(q, 1, "failed to attach dmabuf\n");
+ 				ret = PTR_ERR(mem_priv);
+-				goto err_put_vb2_buf;
++				goto err_put_planes;
+ 			}
+ 
+ 			vb->planes[plane].dbuf = planes[plane].dbuf;
+ 			vb->planes[plane].mem_priv = mem_priv;
++			/* Reference transferred to vb->planes[plane] */
++			planes[plane].dbuf = NULL;
+ 
+ 			/*
+ 			 * This pins the buffer(s) with dma_buf_map_attachment()). It's done
+@@ -1485,7 +1548,7 @@ static int __prepare_dmabuf(struct vb2_buffer *vb)
+ 			if (ret) {
+ 				dprintk(q, 1, "failed to map dmabuf for plane %d\n",
+ 					plane);
+-				goto err_put_vb2_buf;
++				goto err_put_planes;
+ 			}
+ 			vb->planes[plane].dbuf_mapped = 1;
+ 		}
+@@ -1730,6 +1793,46 @@ int vb2_core_prepare_buf(struct vb2_queue *q, struct vb2_buffer *vb, void *pb)
+ }
+ EXPORT_SYMBOL_GPL(vb2_core_prepare_buf);
+ 
++static void __vb2_buf_cancel(struct vb2_buffer *vb)
++{
++	struct media_request *req = vb->req_obj.req;
++
++	/*
++	 * If a request is associated with this buffer, then
++	 * call buf_request_cancel() to give the driver to complete()
++	 * related request objects. Otherwise those objects would
++	 * never complete.
++	 */
++	if (req) {
++		enum media_request_state state;
++		unsigned long flags;
++
++		spin_lock_irqsave(&req->lock, flags);
++		state = req->state;
++		spin_unlock_irqrestore(&req->lock, flags);
++
++		if (state == MEDIA_REQUEST_STATE_QUEUED)
++			call_void_vb_qop(vb, buf_request_complete, vb);
++	}
++
++	__vb2_buf_mem_finish(vb);
++
++	if (vb->prepared) {
++		call_void_vb_qop(vb, buf_finish, vb);
++		vb->prepared = 0;
++	}
++	__vb2_dqbuf(vb);
++
++	if (vb->req_obj.req) {
++		media_request_object_unbind(&vb->req_obj);
++		media_request_object_put(&vb->req_obj);
++	}
++	if (vb->request)
++		media_request_put(vb->request);
++	vb->request = NULL;
++	vb->copied_timestamp = 0;
++}
++
+ int vb2_core_remove_bufs(struct vb2_queue *q, unsigned int start, unsigned int count)
+ {
+ 	unsigned int i, ret = 0;
+@@ -1759,6 +1862,10 @@ int vb2_core_remove_bufs(struct vb2_queue *q, unsigned int start, unsigned int c
+ 			goto unlock;
+ 		}
+ 	}
++
++	for (i = start; i < start + count; i++)
++		__vb2_buf_cancel(vb2_get_buffer(q, i));
++
+ 	__vb2_queue_free(q, start, count);
+ 	dprintk(q, 2, "%u buffers removed\n", count);
+ 
+@@ -2266,48 +2373,10 @@ static void __vb2_queue_cancel(struct vb2_queue *q)
+ 	 * be changed, so we can't move the buf_finish() to __vb2_dqbuf().
+ 	 */
+ 	for (i = 0; i < q->max_num_buffers; i++) {
+-		struct vb2_buffer *vb;
+-		struct media_request *req;
+-
+-		vb = vb2_get_buffer(q, i);
+-		if (!vb)
+-			continue;
+-
+-		req = vb->req_obj.req;
+-		/*
+-		 * If a request is associated with this buffer, then
+-		 * call buf_request_cancel() to give the driver to complete()
+-		 * related request objects. Otherwise those objects would
+-		 * never complete.
+-		 */
+-		if (req) {
+-			enum media_request_state state;
+-			unsigned long flags;
+-
+-			spin_lock_irqsave(&req->lock, flags);
+-			state = req->state;
+-			spin_unlock_irqrestore(&req->lock, flags);
+-
+-			if (state == MEDIA_REQUEST_STATE_QUEUED)
+-				call_void_vb_qop(vb, buf_request_complete, vb);
+-		}
+-
+-		__vb2_buf_mem_finish(vb);
+-
+-		if (vb->prepared) {
+-			call_void_vb_qop(vb, buf_finish, vb);
+-			vb->prepared = 0;
+-		}
+-		__vb2_dqbuf(vb);
++		struct vb2_buffer *vb = vb2_get_buffer(q, i);
+ 
+-		if (vb->req_obj.req) {
+-			media_request_object_unbind(&vb->req_obj);
+-			media_request_object_put(&vb->req_obj);
+-		}
+-		if (vb->request)
+-			media_request_put(vb->request);
+-		vb->request = NULL;
+-		vb->copied_timestamp = 0;
++		if (vb)
++			__vb2_buf_cancel(vb);
+ 	}
+ }
+ 
+diff --git a/drivers/media/platform/mediatek/mdp/mtk_mdp_comp.h b/drivers/media/platform/mediatek/mdp/mtk_mdp_comp.h
+index 029a1716a..deddd709e 100644
+--- a/drivers/media/platform/mediatek/mdp/mtk_mdp_comp.h
++++ b/drivers/media/platform/mediatek/mdp/mtk_mdp_comp.h
+@@ -45,5 +45,6 @@ void mtk_mdp_comp_deinit(struct device *dev, struct mtk_mdp_comp *comp);
+ int mtk_mdp_comp_clock_on(struct device *dev, struct mtk_mdp_comp *comp);
+ void mtk_mdp_comp_clock_off(struct device *dev, struct mtk_mdp_comp *comp);
+ 
++extern struct platform_driver mtk_mdp_pm_component_driver;
+ 
+ #endif /* __MTK_MDP_COMP_H__ */
+diff --git a/drivers/media/platform/mediatek/mdp/mtk_mdp_core.c b/drivers/media/platform/mediatek/mdp/mtk_mdp_core.c
+index 87fd3f51a..28a9299f7 100644
+--- a/drivers/media/platform/mediatek/mdp/mtk_mdp_core.c
++++ b/drivers/media/platform/mediatek/mdp/mtk_mdp_core.c
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include <linux/clk.h>
++#include <linux/component.h>
+ #include <linux/device.h>
+ #include <linux/errno.h>
+ #include <linux/interrupt.h>
+@@ -123,12 +124,50 @@ void mtk_mdp_unregister_component(struct mtk_mdp_dev *mdp,
+ 	list_del(&comp->node);
+ }
+ 
++static int mtk_mdp_compare_component(struct device *dev, void *data)
++{
++	return dev->of_node == data;
++}
++
++static void mtk_mdp_release_component(struct device *dev, void *data)
++{
++	of_node_put(data);
++}
++
++static int mtk_mdp_master_bind(struct device *dev)
++{
++	struct mtk_mdp_dev *mdp = dev_get_drvdata(dev);
++	int ret;
++
++	ret = component_bind_all(dev, mdp);
++	if (ret)
++		return ret;
++	ret = mtk_mdp_register_m2m_device(mdp);
++	if (ret)
++		component_unbind_all(dev, mdp);
++	return ret;
++}
++
++static void mtk_mdp_master_unbind(struct device *dev)
++{
++	struct mtk_mdp_dev *mdp = dev_get_drvdata(dev);
++
++	mtk_mdp_unregister_m2m_device(mdp);
++	component_unbind_all(dev, mdp);
++}
++
++static const struct component_master_ops mtk_mdp_master_ops = {
++	.bind = mtk_mdp_master_bind,
++	.unbind = mtk_mdp_master_unbind,
++};
++
+ static int mtk_mdp_probe(struct platform_device *pdev)
+ {
+ 	struct mtk_mdp_dev *mdp;
+ 	struct device *dev = &pdev->dev;
+ 	struct device_node *node, *parent;
+ 	struct mtk_mdp_comp *comp, *comp_temp;
++	struct component_match *match = NULL;
+ 	int ret = 0;
+ 
+ 	mdp = devm_kzalloc_obj(dev, *mdp);
+@@ -153,6 +192,8 @@ static int mtk_mdp_probe(struct platform_device *pdev)
+ 		parent = dev->of_node->parent;
+ 	}
+ 
++	mdp->use_components = parent != dev->of_node;
++
+ 	/* Iterate over sibling MDP function blocks */
+ 	for_each_child_of_node(parent, node) {
+ 		const struct of_device_id *of_id;
+@@ -184,6 +225,26 @@ static int mtk_mdp_probe(struct platform_device *pdev)
+ 		}
+ 
+ 		mtk_mdp_register_component(mdp, comp);
++		if (mdp->use_components && node != dev->of_node) {
++			struct device_node *match_node = of_node_get(node);
++
++			component_match_add_release(dev, &match,
++						    mtk_mdp_release_component,
++						    mtk_mdp_compare_component,
++						    match_node);
++			if (IS_ERR(match)) {
++				ret = PTR_ERR(match);
++				/* The failed entry did not consume this reference. */
++				of_node_put(match_node);
++				of_node_put(node);
++				goto err_comp;
++			}
++		}
++	}
++
++	if (mdp->use_components && !match) {
++		ret = -ENODEV;
++		goto err_comp;
+ 	}
+ 
+ 	mdp->job_wq = create_singlethread_workqueue(MTK_MDP_MODULE_NAME);
+@@ -208,12 +269,6 @@ static int mtk_mdp_probe(struct platform_device *pdev)
+ 		goto err_dev_register;
+ 	}
+ 
+-	ret = mtk_mdp_register_m2m_device(mdp);
+-	if (ret) {
+-		v4l2_err(&mdp->v4l2_dev, "Failed to init mem2mem device\n");
+-		goto err_m2m_register;
+-	}
+-
+ 	mdp->vpu_dev = vpu_get_plat_device(pdev);
+ 	if (!mdp->vpu_dev) {
+ 		dev_err(&pdev->dev, "Failed to get vpu device\n");
+@@ -237,18 +292,26 @@ static int mtk_mdp_probe(struct platform_device *pdev)
+ 	}
+ 
+ 	pm_runtime_enable(dev);
++	if (mdp->use_components)
++		ret = component_master_add_with_match(dev, &mtk_mdp_master_ops,
++						      match);
++	else
++		ret = mtk_mdp_register_m2m_device(mdp);
++	if (ret)
++		goto err_register_components;
+ 	dev_dbg(dev, "mdp-%d registered successfully\n", mdp->id);
+ 
+ 	return 0;
+ 
++err_register_components:
++	pm_runtime_disable(dev);
++	vb2_dma_contig_clear_max_seg_size(dev);
++
+ err_reg_handler:
+ 	vpu_wdt_unreg_handler(mdp->vpu_dev, mdp);
+ 	platform_device_put(mdp->vpu_dev);
+ 
+ err_vpu_get_dev:
+-	mtk_mdp_unregister_m2m_device(mdp);
+-
+-err_m2m_register:
+ 	v4l2_device_unregister(&mdp->v4l2_dev);
+ 
+ err_dev_register:
+@@ -274,11 +337,14 @@ static void mtk_mdp_remove(struct platform_device *pdev)
+ 	struct mtk_mdp_dev *mdp = platform_get_drvdata(pdev);
+ 	struct mtk_mdp_comp *comp, *comp_temp;
+ 
++	if (mdp->use_components)
++		component_master_del(&pdev->dev, &mtk_mdp_master_ops);
++	else
++		mtk_mdp_unregister_m2m_device(mdp);
+ 	pm_runtime_disable(&pdev->dev);
+ 	vb2_dma_contig_clear_max_seg_size(&pdev->dev);
+ 	vpu_wdt_unreg_handler(mdp->vpu_dev, mdp);
+ 	platform_device_put(mdp->vpu_dev);
+-	mtk_mdp_unregister_m2m_device(mdp);
+ 	v4l2_device_unregister(&mdp->v4l2_dev);
+ 
+ 	destroy_workqueue(mdp->wdt_wq);
+@@ -340,7 +406,25 @@ static struct platform_driver mtk_mdp_driver = {
+ 	}
+ };
+ 
+-module_platform_driver(mtk_mdp_driver);
++static struct platform_driver * const mtk_mdp_drivers[] = {
++	&mtk_mdp_pm_component_driver,
++	&mtk_mdp_driver,
++};
++
++static int __init mtk_mdp_init(void)
++{
++	return platform_register_drivers(mtk_mdp_drivers,
++					 ARRAY_SIZE(mtk_mdp_drivers));
++}
++
++static void __exit mtk_mdp_exit(void)
++{
++	platform_unregister_drivers(mtk_mdp_drivers,
++				    ARRAY_SIZE(mtk_mdp_drivers));
++}
++
++module_init(mtk_mdp_init);
++module_exit(mtk_mdp_exit);
+ 
+ MODULE_AUTHOR("Houlong Wei <houlong.wei@mediatek.com>");
+ MODULE_DESCRIPTION("Mediatek image processor driver");
+diff --git a/drivers/media/platform/mediatek/mdp/mtk_mdp_core.h b/drivers/media/platform/mediatek/mdp/mtk_mdp_core.h
+index 1b3663796..1113a0022 100644
+--- a/drivers/media/platform/mediatek/mdp/mtk_mdp_core.h
++++ b/drivers/media/platform/mediatek/mdp/mtk_mdp_core.h
+@@ -133,6 +133,7 @@ struct mtk_mdp_variant {
+  * struct mtk_mdp_dev - abstraction for image processor entity
+  * @lock:	the mutex protecting this data structure
+  * @vpulock:	the mutex protecting the communication with VPU
++ * @use_components: use sibling component PM supplier links
+  * @pdev:	pointer to the image processor platform device
+  * @variant:	the IP variant information
+  * @id:		image processor device index (0..MTK_MDP_MAX_DEVS)
+@@ -156,6 +157,7 @@ struct mtk_mdp_dev {
+ 	struct mutex			lock;
+ 	struct mutex			vpulock;
+ 	struct platform_device		*pdev;
++	bool				use_components;
+ 	struct mtk_mdp_variant		*variant;
+ 	u16				id;
+ 	struct list_head		comp_list;
+diff --git a/drivers/media/platform/mediatek/mdp/mtk_mdp_m2m.c b/drivers/media/platform/mediatek/mdp/mtk_mdp_m2m.c
+index 21bb46c4c..80cf1537f 100644
+--- a/drivers/media/platform/mediatek/mdp/mtk_mdp_m2m.c
++++ b/drivers/media/platform/mediatek/mdp/mtk_mdp_m2m.c
+@@ -38,9 +38,10 @@ struct mtk_mdp_pix_limit {
+ 	u16 target_rot_en_h;
+ };
+ 
++/* MT21C is laid out in tiles of 16x32 pixels */
+ static struct mtk_mdp_pix_align mtk_mdp_size_align = {
+ 	.org_w			= 16,
+-	.org_h			= 16,
++	.org_h			= 32,
+ 	.target_w		= 2,
+ 	.target_h		= 2,
+ };
+@@ -78,14 +79,6 @@ static const struct mtk_mdp_fmt mtk_mdp_formats[] = {
+ 		.num_comp	= 3,
+ 		.flags		= MTK_MDP_FMT_FLAG_OUTPUT |
+ 				  MTK_MDP_FMT_FLAG_CAPTURE,
+-	}, {
+-		.pixelformat	= V4L2_PIX_FMT_NV12,
+-		.depth		= { 12 },
+-		.row_depth	= { 8 },
+-		.num_planes	= 1,
+-		.num_comp	= 2,
+-		.flags		= MTK_MDP_FMT_FLAG_OUTPUT |
+-				  MTK_MDP_FMT_FLAG_CAPTURE,
+ 	}
+ };
+ 
+@@ -239,6 +232,15 @@ static const struct mtk_mdp_fmt *mtk_mdp_try_fmt_mplane(struct mtk_mdp_ctx *ctx,
+ 	org_w = pix_mp->width;
+ 	org_h = pix_mp->height;
+ 
++	/*
++	 * A tiled source covers whole tiles: round up, so that the picture
++	 * is not cut, and leave the visible part to the crop rectangle.
++	 */
++	if (fmt->align && V4L2_TYPE_IS_OUTPUT(f->type)) {
++		pix_mp->width = ALIGN(pix_mp->width, align_w);
++		pix_mp->height = ALIGN(pix_mp->height, align_h);
++	}
++
+ 	mtk_mdp_bound_align_image(&pix_mp->width, min_w, max_w, align_w,
+ 				  &pix_mp->height, min_h, max_h, align_h);
+ 
+@@ -269,15 +271,6 @@ static const struct mtk_mdp_fmt *mtk_mdp_try_fmt_mplane(struct mtk_mdp_ctx *ctx,
+ 		u32 sizeimage = plane_bpl * pix_mp->height * fmt->depth[i] /
+ 				fmt->row_depth[i];
+ 
+-		/*
+-		 * A larger sizeimage is kept. For MT21C it has to be: the
+-		 * decoder puts the footer of each plane (the sizes of its
+-		 * compressed blocks) at the end of the plane size it was
+-		 * given, its CAPTURE sizeimage, which is larger than the tiles
+-		 * alone. The firmware is given the plane sizes set here, so
+-		 * userspace must pass the decoder's CAPTURE sizeimage on the
+-		 * OUTPUT queue for the planes to end where the footers are.
+-		 */
+ 		pix_mp->plane_fmt[i].bytesperline = plane_bpl;
+ 		if (pix_mp->plane_fmt[i].sizeimage < sizeimage)
+ 			pix_mp->plane_fmt[i].sizeimage = sizeimage;
+@@ -755,6 +748,7 @@ static int mtk_mdp_m2m_s_fmt_mplane(struct file *file, void *fh,
+ 		mtk_mdp_err("[%d] try_fmt failed, type:%d", ctx->id, f->type);
+ 		return -EINVAL;
+ 	}
++	frame->fmt = fmt;
+ 
+ 	/*
+ 	 * Allocated buffers have the plane count and sizes of the format they
+@@ -766,7 +760,6 @@ static int mtk_mdp_m2m_s_fmt_mplane(struct file *file, void *fh,
+ 		return -EBUSY;
+ 	}
+ 
+-	frame->fmt = fmt;
+ 	pix_mp = &f->fmt.pix_mp;
+ 	for (i = 0; i < frame->fmt->num_planes; i++) {
+ 		frame->payload[i] = pix_mp->plane_fmt[i].sizeimage;
+@@ -906,7 +899,6 @@ static int mtk_mdp_m2m_s_selection(struct file *file, void *fh,
+ 	struct mtk_mdp_ctx *ctx = file_to_ctx(file);
+ 	struct mtk_mdp_frame *frame;
+ 	struct v4l2_rect new_r;
+-	struct mtk_mdp_variant *variant = ctx->mdp_dev->variant;
+ 	int ret;
+ 	bool valid = false;
+ 
+@@ -933,24 +925,12 @@ static int mtk_mdp_m2m_s_selection(struct file *file, void *fh,
+ 	else
+ 		frame = &ctx->d_frame;
+ 
+-	/* Check to see if scaling ratio is within supported range */
+-	if (V4L2_TYPE_IS_OUTPUT(s->type))
+-		ret = mtk_mdp_check_scaler_ratio(variant, new_r.width,
+-			new_r.height, ctx->d_frame.crop.width,
+-			ctx->d_frame.crop.height,
+-			ctx->ctrls.rotate->val);
+-	else
+-		ret = mtk_mdp_check_scaler_ratio(variant,
+-			ctx->s_frame.crop.width,
+-			ctx->s_frame.crop.height, new_r.width,
+-			new_r.height, ctx->ctrls.rotate->val);
+-
+-	if (ret) {
+-		dev_info(&ctx->mdp_dev->pdev->dev,
+-			"Out of scaler range");
+-		return -EINVAL;
+-	}
+-
++	/*
++	 * The scaling ratio is not checked here: the other side's size may
++	 * still change, and a client that sets the source crop before the
++	 * destination format would be refused. The firmware refuses an
++	 * unsupported ratio when processing.
++	 */
+ 	s->r = new_r;
+ 	frame->crop = new_r;
+ 
+diff --git a/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec.c b/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec.c
+index e3818ac1b..c59e265bc 100644
+--- a/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec.c
++++ b/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec.c
+@@ -5,6 +5,7 @@
+  *         Tiffany Lin <tiffany.lin@mediatek.com>
+  */
+ 
++#include <linux/sizes.h>
+ #include <media/v4l2-event.h>
+ #include <media/v4l2-mem2mem.h>
+ #include <media/videobuf2-dma-contig.h>
+@@ -412,10 +413,11 @@ static int vidioc_try_fmt_vid_out_mplane(struct file *file, void *priv,
+ 		fmt = mtk_vdec_find_format(f, dec_pdata);
+ 	}
+ 
+-	if (pix_fmt_mp->plane_fmt[0].sizeimage == 0) {
+-		mtk_v4l2_vdec_err(ctx, "sizeimage of output format must be given");
+-		return -EINVAL;
+-	}
++	/* The client may leave the size of the bitstream buffers to us */
++	if (pix_fmt_mp->plane_fmt[0].sizeimage == 0)
++		pix_fmt_mp->plane_fmt[0].sizeimage =
++			max_t(u32, SZ_1M,
++			      pix_fmt_mp->width * pix_fmt_mp->height * 3 / 4);
+ 
+ 	return vidioc_try_fmt(ctx, f, fmt);
+ }
+@@ -433,6 +435,13 @@ static int vidioc_vdec_g_selection(struct file *file, void *priv,
+ 
+ 	switch (s->target) {
+ 	case V4L2_SEL_TGT_COMPOSE_DEFAULT:
++		/*
++		 * The visible rectangle (dev-decoder.rst), which for H.264 is
++		 * the stream's cropping rectangle and not the picture size the
++		 * firmware reports, which is a whole number of macroblocks.
++		 */
++		if (!vdec_if_get_param(ctx, GET_PARAM_CROP_INFO, &s->r))
++			break;
+ 		s->r.left = 0;
+ 		s->r.top = 0;
+ 		s->r.width = ctx->picinfo.pic_w;
+@@ -1012,6 +1021,8 @@ void vb2ops_vdec_stop_streaming(struct vb2_queue *q)
+ 		return;
+ 	}
+ 
++	ctx->last_buf_pending = false;
++
+ 	if (ctx->state >= MTK_STATE_HEADER) {
+ 
+ 		/* Until STREAMOFF is called on the CAPTURE queue
+diff --git a/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec_drv.h b/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec_drv.h
+index 661a1ad4e..acc155790 100644
+--- a/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec_drv.h
++++ b/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec_drv.h
+@@ -170,13 +170,11 @@ struct mtk_vcodec_dec_request {
+  * @empty_flush_buf: a fake size-0 capture buffer that indicates flush. Used
+  *		     for stateful decoder.
+  * @is_flushing: set to true if flushing is in progress.
+- * @has_stopped: set when a drain has completed: the decoder takes, but does
+- *		 not decode, new OUTPUT buffers until it is restarted. Used for
+- *		 the stateful decoder.
+- * @res_chg_pending: a resolution change has been signalled and CAPTURE not set
+- *		     up again yet. Used for the stateful decoder.
+- * @bs_copy: copy of a bitstream that data_offset moves off the alignment the
+- *	     decoders need. Used for the stateful decoder.
++ * @has_stopped: set when a drain has completed.
++ * @res_chg_pending: a resolution change has been signalled.
++ * @bs_copy: scratch buffer for OUTPUT bitstreams that need copy/padding.
++ * @last_buf_pending: return the next CAPTURE buffer queued as the LAST one
++ *                    (a resolution change found no buffer to flag).
+  *
+  * @current_codec: current set input codec, in V4L2 pixel format
+  * @capture_fourcc: capture queue type in V4L2 pixel format
+@@ -228,6 +226,7 @@ struct mtk_vcodec_dec_ctx {
+ 	bool has_stopped;
+ 	bool res_chg_pending;
+ 	struct mtk_vcodec_mem bs_copy;
++	bool last_buf_pending;
+ 
+ 	u32 current_codec;
+ 	u32 capture_fourcc;
+diff --git a/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec_stateful.c b/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec_stateful.c
+index 0850dc44b..3b5bc5077 100644
+--- a/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec_stateful.c
++++ b/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec_stateful.c
+@@ -273,6 +273,34 @@ static int mtk_vdec_flush_decoder(struct mtk_vcodec_dec_ctx *ctx)
+ 	return 0;
+ }
+ 
++/*
++ * Return an empty CAPTURE buffer flagged LAST: the end of the frames decoded
++ * before a resolution change. Without it a client following
++ * dev-decoder.rst waits for it forever and never reallocates.
++ */
++static void mtk_vdec_return_last_buf(struct mtk_vcodec_dec_ctx *ctx)
++{
++	struct vb2_v4l2_buffer *dst_buf;
++	struct mtk_video_dec_buf *dst_buf_info;
++	unsigned int i;
++
++	dst_buf = v4l2_m2m_dst_buf_remove(ctx->m2m_ctx);
++	if (!dst_buf) {
++		ctx->last_buf_pending = true;
++		return;
++	}
++
++	dst_buf_info = container_of(dst_buf, struct mtk_video_dec_buf, m2m_buf.vb);
++	mutex_lock(&ctx->lock);
++	dst_buf_info->used = false;
++	mutex_unlock(&ctx->lock);
++
++	for (i = 0; i < dst_buf->vb2_buf.num_planes; i++)
++		vb2_set_plane_payload(&dst_buf->vb2_buf, i, 0);
++	dst_buf->flags |= V4L2_BUF_FLAG_LAST;
++	v4l2_m2m_buf_done(dst_buf, VB2_BUF_STATE_DONE);
++}
++
+ static void mtk_vdec_update_fmt(struct mtk_vcodec_dec_ctx *ctx,
+ 				unsigned int pixelformat)
+ {
+@@ -483,9 +511,12 @@ static void mtk_vdec_worker(struct work_struct *work)
+ 		 * before the resolution change point ready to be
+ 		 * dequeued on the CAPTURE queue, the driver sends a
+ 		 * V4L2_EVENT_SOURCE_CHANGE event for source change
+-		 * type V4L2_EVENT_SRC_CH_RESOLUTION
++		 * type V4L2_EVENT_SRC_CH_RESOLUTION, then returns the
++		 * LAST buffer, so a client that sees LAST finds the
++		 * event already queued.
+ 		 */
+ 		mtk_vdec_queue_res_chg_event(ctx);
++		mtk_vdec_return_last_buf(ctx);
+ 	}
+ 	v4l2_m2m_job_finish(dev->m2m_dev_dec, ctx->m2m_ctx);
+ }
+@@ -604,6 +635,17 @@ static void vb2ops_vdec_stateful_buf_queue(struct vb2_buffer *vb)
+ 		buf = container_of(vb2_v4l2, struct mtk_video_dec_buf,
+ 				   m2m_buf.vb);
+ 		mutex_lock(&ctx->lock);
++		if (ctx->last_buf_pending && !buf->used) {
++			unsigned int i;
++
++			ctx->last_buf_pending = false;
++			mutex_unlock(&ctx->lock);
++			for (i = 0; i < vb->num_planes; i++)
++				vb2_set_plane_payload(vb, i, 0);
++			vb2_v4l2->flags |= V4L2_BUF_FLAG_LAST;
++			vb2_buffer_done(vb, VB2_BUF_STATE_DONE);
++			return;
++		}
+ 		if (!buf->used) {
+ 			v4l2_m2m_buf_queue(ctx->m2m_ctx, vb2_v4l2);
+ 			buf->queued_in_vb2 = true;
+diff --git a/drivers/media/platform/mediatek/vcodec/decoder/vdec/vdec_vp9_if.c b/drivers/media/platform/mediatek/vcodec/decoder/vdec/vdec_vp9_if.c
+index 539b4e050..150f90f04 100644
+--- a/drivers/media/platform/mediatek/vcodec/decoder/vdec/vdec_vp9_if.c
++++ b/drivers/media/platform/mediatek/vcodec/decoder/vdec/vdec_vp9_if.c
+@@ -1187,8 +1187,7 @@ static int vdec_vp9_decode(void *h_vdec, struct mtk_vcodec_mem *bs,
+ 	inst->total_frm_cnt++;
+ 
+ DECODE_ERROR:
+-	/* also for a positive error, the status the firmware returned */
+-	if (ret)
++	if (ret < 0)
+ 		vp9_add_to_fb_free_list(inst, fb);
+ 
+ 	return ret;
+diff --git a/drivers/media/platform/mediatek/vpu/mtk_vpu.c b/drivers/media/platform/mediatek/vpu/mtk_vpu.c
+index cfdd88c17..5935089be 100644
+--- a/drivers/media/platform/mediatek/vpu/mtk_vpu.c
++++ b/drivers/media/platform/mediatek/vpu/mtk_vpu.c
+@@ -73,9 +73,13 @@
+  * SCPSYS (SPM) register that powers the TCM SRAM: one power-down bit per
+  * 32 KB bank of the 128 KB that PTCM and DTCM use.
+  */
++#define SPM_POWERON_CONFIG_SET	0x0000
++#define SPM_REGWR_CFG_KEY	(0x0b16U << 16)
++#define SPM_REGWR_EN		BIT(0)
+ #define SPM_MD32_SRAM_CON	0x02c8
+ #define MD32_SRAM_PDN		GENMASK(3, 0)
+ 
++
+ /* vpu inter-processor communication interrupt */
+ #define VPU_IPC_INT		BIT(8)
+ /* vpu idle state */
+@@ -755,12 +759,6 @@ int vpu_load_firmware(struct platform_device *pdev)
+ 
+ 	mutex_lock(&vpu->vpu_mutex);
+ 
+-	/* another client may have loaded it while the mutex was dropped */
+-	if (vpu->fw_loaded) {
+-		ret = 0;
+-		goto OUT_LOAD_FW;
+-	}
+-
+ 	run->signaled = false;
+ 	dev_dbg(vpu->dev, "firmware request\n");
+ 	/* Downloading program firmware to device*/
+@@ -777,10 +775,8 @@ int vpu_load_firmware(struct platform_device *pdev)
+ 		goto OUT_LOAD_FW;
+ 	}
+ 
+-	/*
+-	 * boot up vpu: a message sent to a firmware that then hung or was
+-	 * reset may still be flagged, and is not for the new one
+-	 */
++	vpu->fw_loaded = true;
++	/* boot up vpu */
+ 	vpu_ipi_forget(vpu);
+ 	vpu_cfg_writel(vpu, 0x0, HOST_TO_VPU);
+ 	vpu_cfg_writel(vpu, 0x1, VPU_RESET);
+@@ -789,19 +785,15 @@ int vpu_load_firmware(struct platform_device *pdev)
+ 					       run->signaled,
+ 					       msecs_to_jiffies(INIT_TIMEOUT_MS)
+ 					       );
+-	if (ret <= 0) {
+-		/* stop it, so that the next open tries again */
+-		vpu_cfg_writel(vpu, 0x0, VPU_RESET);
+-		if (ret == 0) {
+-			ret = -ETIME;
+-			dev_err(dev, "wait vpu initialization timeout!\n");
+-		} else {
+-			dev_err(dev, "wait vpu interrupted by a signal!\n");
+-		}
++	if (ret == 0) {
++		ret = -ETIME;
++		dev_err(dev, "wait vpu initialization timeout!\n");
++		goto OUT_LOAD_FW;
++	} else if (-ERESTARTSYS == ret) {
++		dev_err(dev, "wait vpu interrupted by a signal!\n");
+ 		goto OUT_LOAD_FW;
+ 	}
+ 
+-	vpu->fw_loaded = true;
+ 	ret = 0;
+ 	dev_info(dev, "vpu is ready. Fw version %s\n", run->fw_ver);
+ 
+@@ -1041,6 +1033,8 @@ static int vpu_sram_power_on(struct mtk_vpu *vpu)
+ 	if (!scpsys)
+ 		return 0;
+ 
++	regmap_write(scpsys, SPM_POWERON_CONFIG_SET,
++		     SPM_REGWR_CFG_KEY | SPM_REGWR_EN);
+ 	ret = regmap_clear_bits(scpsys, SPM_MD32_SRAM_CON, MD32_SRAM_PDN);
+ 	if (ret)
+ 		return ret;
+diff --git a/drivers/usb/mtu3/mtu3_gadget_ep0.c b/drivers/usb/mtu3/mtu3_gadget_ep0.c
+index e4fd1bb14..62104a7c3 100644
+--- a/drivers/usb/mtu3/mtu3_gadget_ep0.c
++++ b/drivers/usb/mtu3/mtu3_gadget_ep0.c
+@@ -440,10 +440,8 @@ static int ep0_handle_feature(struct mtu3 *mtu,
+ static int handle_standard_request(struct mtu3 *mtu,
+ 			  struct usb_ctrlrequest *setup)
+ {
+-	void __iomem *mbase = mtu->mac_base;
+ 	enum usb_device_state state = mtu->g.state;
+ 	int handled = -EINVAL;
+-	u32 dev_conf;
+ 	u16 value;
+ 
+ 	value = le16_to_cpu(setup->wValue);
+@@ -455,16 +453,19 @@ static int handle_standard_request(struct mtu3 *mtu,
+ 		mtu->address = (u8) (value & 0x7f);
+ 		dev_dbg(mtu->dev, "set address to 0x%x\n", mtu->address);
+ 
+-		dev_conf = mtu3_readl(mbase, U3D_DEVICE_CONF);
+-		dev_conf &= ~DEV_ADDR_MSK;
+-		dev_conf |= DEV_ADDR(mtu->address);
+-		mtu3_writel(mbase, U3D_DEVICE_CONF, dev_conf);
+-
+ 		if (mtu->address)
+ 			usb_gadget_set_state(&mtu->g, USB_STATE_ADDRESS);
+ 		else
+ 			usb_gadget_set_state(&mtu->g, USB_STATE_DEFAULT);
+ 
++		{
++			u32 dev_conf = mtu3_readl(mtu->mac_base, U3D_DEVICE_CONF);
++
++			dev_conf &= ~DEV_ADDR_MSK;
++			dev_conf |= DEV_ADDR(mtu->address);
++			mtu3_writel(mtu->mac_base, U3D_DEVICE_CONF, dev_conf);
++		}
++
+ 		handled = 1;
+ 		break;
+ 	case USB_REQ_SET_CONFIGURATION:
+-- 
+2.56.1
+

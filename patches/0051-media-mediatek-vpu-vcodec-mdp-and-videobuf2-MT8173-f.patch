@@ -1,0 +1,4707 @@
+From 041e93c48a12cce5a74112311d1ef16111e902d3 Mon Sep 17 00:00:00 2001
+From: Todd Chamberlain <todd.r.chamberlain@gmail.com>
+Date: Tue, 22 Dec 2026 01:18:06 +0100
+Subject: [PATCH] media: mediatek: vpu/vcodec/mdp and videobuf2 MT8173 fixes
+
+Import the MT8173 VPU, VDEC/VENC, MDP, and videobuf2-core/dma-contig
+fixes for hardware video decode/encode and MT21C conversion.
+---
+ .../media/common/videobuf2/videobuf2-core.c   | 190 +++---
+ .../common/videobuf2/videobuf2-dma-contig.c   | 102 ++++
+ .../platform/mediatek/mdp/mtk_mdp_comp.c      |  73 ++-
+ .../platform/mediatek/mdp/mtk_mdp_comp.h      |   6 +-
+ .../platform/mediatek/mdp/mtk_mdp_core.c      | 141 ++---
+ .../platform/mediatek/mdp/mtk_mdp_core.h      |   9 +-
+ .../media/platform/mediatek/mdp/mtk_mdp_m2m.c | 194 +++++--
+ .../platform/mediatek/mdp/mtk_mdp_regs.c      |  48 +-
+ .../platform/mediatek/mdp/mtk_mdp_regs.h      |   2 +-
+ .../media/platform/mediatek/mdp/mtk_mdp_vpu.c |  98 ++--
+ .../vcodec/common/mtk_vcodec_fw_priv.h        |   1 +
+ .../vcodec/common/mtk_vcodec_fw_vpu.c         |  12 +-
+ .../mediatek/vcodec/decoder/mtk_vcodec_dec.c  | 171 +++++-
+ .../mediatek/vcodec/decoder/mtk_vcodec_dec.h  |   4 +
+ .../vcodec/decoder/mtk_vcodec_dec_drv.h       |  17 +-
+ .../vcodec/decoder/mtk_vcodec_dec_stateful.c  | 309 ++++++----
+ .../vcodec/decoder/vdec/vdec_h264_if.c        | 539 ++++++++++++------
+ .../vcodec/decoder/vdec/vdec_vp8_if.c         |  33 ++
+ .../vcodec/decoder/vdec/vdec_vp9_if.c         | 278 ++++++++-
+ .../mediatek/vcodec/decoder/vdec_drv_if.h     |   8 +
+ .../mediatek/vcodec/decoder/vdec_vpu_if.c     |   2 +
+ .../mediatek/vcodec/decoder/vdec_vpu_if.h     |   4 +
+ .../mediatek/vcodec/encoder/mtk_vcodec_enc.c  | 215 ++++++-
+ .../mediatek/vcodec/encoder/mtk_vcodec_enc.h  |   2 +
+ .../vcodec/encoder/mtk_vcodec_enc_drv.c       |   1 +
+ .../vcodec/encoder/mtk_vcodec_enc_drv.h       |   9 +
+ .../vcodec/encoder/venc/venc_h264_if.c        |  19 +
+ .../vcodec/encoder/venc/venc_vp8_if.c         |   7 +
+ .../mediatek/vcodec/encoder/venc_drv_if.h     |   6 +
+ drivers/media/platform/mediatek/vpu/mtk_vpu.c | 348 +++++++++--
+ drivers/media/platform/mediatek/vpu/mtk_vpu.h |  25 +-
+ include/media/videobuf2-dma-contig.h          |   6 +
+ 32 files changed, 2125 insertions(+), 754 deletions(-)
+
+diff --git a/drivers/media/common/videobuf2/videobuf2-core.c b/drivers/media/common/videobuf2/videobuf2-core.c
+index bc432b8dd..ec16c7eb8 100644
+--- a/drivers/media/common/videobuf2/videobuf2-core.c
++++ b/drivers/media/common/videobuf2/videobuf2-core.c
+@@ -431,9 +431,6 @@ static void init_buffer_cache_hints(struct vb2_queue *q, struct vb2_buffer *vb)
+  * @q:	pointer to &struct vb2_queue with videobuf2 queue.
+  * @vb:	pointer to &struct vb2_buffer to be added to the queue.
+  * @index: index where add vb2_buffer in the queue
+- *
+- * The buffer is stored in @q->bufs[] but remains invisible to vb2_get_buffer()
+- * until published with vb2_queue_publish_buffers().
+  */
+ static void vb2_queue_add_buffer(struct vb2_queue *q, struct vb2_buffer *vb, unsigned int index)
+ {
+@@ -442,31 +439,7 @@ static void vb2_queue_add_buffer(struct vb2_queue *q, struct vb2_buffer *vb, uns
+ 	q->bufs[index] = vb;
+ 	vb->index = index;
+ 	vb->vb2_queue = q;
+-}
+-
+-/**
+- * vb2_queue_publish_buffers() - publish buffers staged by __vb2_queue_alloc()
+- * @q:		pointer to &struct vb2_queue with videobuf2 queue.
+- * @start:	index of the first buffer to publish.
+- * @count:	number of buffers to publish.
+- *
+- * Set the @q->bufs_bitmap bits of the @count fully initialized buffers that
+- * __vb2_queue_alloc() stored in @q->bufs[] starting at @start, which makes
+- * them visible to vb2_get_buffer().
+- */
+-static void vb2_queue_publish_buffers(struct vb2_queue *q, unsigned int start,
+-				      unsigned int count)
+-{
+-	unsigned int i;
+-
+-	lockdep_assert_held(&q->mmap_lock);
+-
+-	for (i = start; i < start + count; i++) {
+-		if (WARN_ON(i >= q->max_num_buffers || !q->bufs[i] ||
+-			    test_bit(i, q->bufs_bitmap)))
+-			continue;
+-		set_bit(i, q->bufs_bitmap);
+-	}
++	set_bit(index, q->bufs_bitmap);
+ }
+ 
+ /**
+@@ -487,11 +460,6 @@ static void vb2_queue_remove_buffer(struct vb2_buffer *vb)
+  * @first_index: index of the first created buffer, all newly allocated buffers
+  *		 have indices in the range [first_index..first_index+count-1]
+  *
+- * The allocated buffers are stored in q->bufs[] but not published in
+- * q->bufs_bitmap: the caller must either publish them with
+- * vb2_queue_publish_buffers() or free them with __vb2_queue_free(), both under
+- * q->mmap_lock.
+- *
+  * Returns the number of buffers successfully allocated.
+  */
+ static int __vb2_queue_alloc(struct vb2_queue *q, enum vb2_memory memory,
+@@ -594,8 +562,7 @@ static void __vb2_free_mem(struct vb2_queue *q, unsigned int start, unsigned int
+ 	struct vb2_buffer *vb;
+ 
+ 	for (i = start; i < start + count; i++) {
+-		/* See __vb2_queue_free() for why vb2_get_buffer() isn't used */
+-		vb = q->bufs[i];
++		vb = vb2_get_buffer(q, i);
+ 		if (!vb)
+ 			continue;
+ 
+@@ -613,11 +580,6 @@ static void __vb2_free_mem(struct vb2_queue *q, unsigned int start, unsigned int
+  * __vb2_queue_free() - free @count buffers from @start index of the queue - video memory and
+  * related information, if no buffers are left return the queue to an
+  * uninitialized state. Might be called even if the queue has already been freed.
+- *
+- * Buffers are looked up directly in q->bufs[] instead of through
+- * vb2_get_buffer() so that buffers staged by __vb2_queue_alloc() that were
+- * never published in q->bufs_bitmap (because a later .queue_setup() call
+- * rejected the allocated number of buffers) are freed as well.
+  */
+ static void __vb2_queue_free(struct vb2_queue *q, unsigned int start, unsigned int count)
+ {
+@@ -625,13 +587,9 @@ static void __vb2_queue_free(struct vb2_queue *q, unsigned int start, unsigned i
+ 
+ 	lockdep_assert_held(&q->mmap_lock);
+ 
+-	/* q->bufs is NULL until vb2_core_allocated_buffers_storage() runs */
+-	if (!q->bufs)
+-		return;
+-
+ 	/* Call driver-provided cleanup function for each buffer, if provided */
+ 	for (i = start; i < start + count; i++) {
+-		struct vb2_buffer *vb = q->bufs[i];
++		struct vb2_buffer *vb = vb2_get_buffer(q, i);
+ 
+ 		if (vb && vb->planes[0].mem_priv)
+ 			call_void_vb_qop(vb, buf_cleanup, vb);
+@@ -666,7 +624,7 @@ static void __vb2_queue_free(struct vb2_queue *q, unsigned int start, unsigned i
+ 		q->cnt_unprepare_streaming = 0;
+ 	}
+ 	for (i = start; i < start + count; i++) {
+-		struct vb2_buffer *vb = q->bufs[i];
++		struct vb2_buffer *vb = vb2_get_buffer(q, i);
+ 		bool unbalanced;
+ 
+ 		if (!vb)
+@@ -718,7 +676,7 @@ static void __vb2_queue_free(struct vb2_queue *q, unsigned int start, unsigned i
+ 
+ 	/* Free vb2 buffers */
+ 	for (i = start; i < start + count; i++) {
+-		struct vb2_buffer *vb = q->bufs[i];
++		struct vb2_buffer *vb = vb2_get_buffer(q, i);
+ 
+ 		if (!vb)
+ 			continue;
+@@ -1042,16 +1000,14 @@ int vb2_core_reqbufs(struct vb2_queue *q, enum vb2_memory memory,
+ 
+ 	if (ret < 0) {
+ 		/*
+-		 * Note: the buffers allocated by __vb2_queue_alloc() were never
+-		 * published in q->bufs_bitmap, __vb2_queue_free() frees them
+-		 * straight from q->bufs[] and resets q->memory to
++		 * Note: __vb2_queue_free() will subtract 'allocated_buffers'
++		 * from already queued buffers and it will reset q->memory to
+ 		 * VB2_MEMORY_UNKNOWN.
+ 		 */
+ 		__vb2_queue_free(q, first_index, allocated_buffers);
+ 		mutex_unlock(&q->mmap_lock);
+ 		return ret;
+ 	}
+-	vb2_queue_publish_buffers(q, first_index, allocated_buffers);
+ 	mutex_unlock(&q->mmap_lock);
+ 
+ 	/*
+@@ -1169,16 +1125,14 @@ int vb2_core_create_bufs(struct vb2_queue *q, enum vb2_memory memory,
+ 
+ 	if (ret < 0) {
+ 		/*
+-		 * Note: the buffers allocated by __vb2_queue_alloc() were never
+-		 * published in q->bufs_bitmap, __vb2_queue_free() frees them
+-		 * straight from q->bufs[] and resets q->memory to
+-		 * VB2_MEMORY_UNKNOWN if no buffers are left.
++		 * Note: __vb2_queue_free() will subtract 'allocated_buffers'
++		 * from already queued buffers and it will reset q->memory to
++		 * VB2_MEMORY_UNKNOWN.
+ 		 */
+ 		__vb2_queue_free(q, *first_index, allocated_buffers);
+ 		mutex_unlock(&q->mmap_lock);
+ 		return -ENOMEM;
+ 	}
+-	vb2_queue_publish_buffers(q, *first_index, allocated_buffers);
+ 	mutex_unlock(&q->mmap_lock);
+ 
+ 	/*
+@@ -1458,6 +1412,19 @@ static int __prepare_dmabuf(struct vb2_buffer *vb)
+ 			goto err_put_planes;
+ 		}
+ 
++		/*
++		 * The allocators check this when they attach the dma_buf, but
++		 * a plane that shares the dma_buf of an earlier plane uses its
++		 * attachment and is not attached again. -EFAULT, as from the
++		 * allocators.
++		 */
++		if (planes[plane].length > dbuf->size) {
++			dprintk(q, 1, "invalid dmabuf length %u for plane %d, dmabuf size %zu\n",
++				planes[plane].length, plane, dbuf->size);
++			ret = -EFAULT;
++			goto err_put_planes;
++		}
++
+ 		/* Skip the plane if already verified */
+ 		if (dbuf == vb->planes[plane].dbuf &&
+ 		    vb->planes[plane].length == planes[plane].length)
+@@ -1476,8 +1443,6 @@ static int __prepare_dmabuf(struct vb2_buffer *vb)
+ 		}
+ 
+ 		for (plane = 0; plane < vb->num_planes; ++plane) {
+-			unsigned int max_length = planes[plane].length;
+-
+ 			/*
+ 			 * This is an optimization to reduce dma_buf attachment/mapping.
+ 			 * When the same dma_buf is used for multiple planes, there is no need
+@@ -1489,8 +1454,6 @@ static int __prepare_dmabuf(struct vb2_buffer *vb)
+ 					vb->planes[plane].dbuf_duplicated = true;
+ 					vb->planes[plane].dbuf = vb->planes[i].dbuf;
+ 					vb->planes[plane].mem_priv = vb->planes[i].mem_priv;
+-					/* Reference transferred to vb->planes[plane] */
+-					planes[plane].dbuf = NULL;
+ 					break;
+ 				}
+ 			}
+@@ -1498,33 +1461,20 @@ static int __prepare_dmabuf(struct vb2_buffer *vb)
+ 			if (vb->planes[plane].dbuf_duplicated)
+ 				continue;
+ 
+-			/*
+-			 * Find the maximum length among all planes sharing
+-			 * this dma_buf and alloc_dev so that attach_dmabuf()
+-			 * and map_dmabuf() validate the full required size.
+-			 */
+-			for (i = plane + 1; i < vb->num_planes; ++i) {
+-				if (planes[i].dbuf == planes[plane].dbuf &&
+-				    q->alloc_devs[i] == q->alloc_devs[plane])
+-					max_length = max(max_length, planes[i].length);
+-			}
+-
+ 			/* Acquire each plane's memory */
+ 			mem_priv = call_ptr_memop(attach_dmabuf,
+ 						  vb,
+ 						  q->alloc_devs[plane] ? : q->dev,
+ 						  planes[plane].dbuf,
+-						  max_length);
++						  planes[plane].length);
+ 			if (IS_ERR(mem_priv)) {
+ 				dprintk(q, 1, "failed to attach dmabuf\n");
+ 				ret = PTR_ERR(mem_priv);
+-				goto err_put_planes;
++				goto err_put_vb2_buf;
+ 			}
+ 
+ 			vb->planes[plane].dbuf = planes[plane].dbuf;
+ 			vb->planes[plane].mem_priv = mem_priv;
+-			/* Reference transferred to vb->planes[plane] */
+-			planes[plane].dbuf = NULL;
+ 
+ 			/*
+ 			 * This pins the buffer(s) with dma_buf_map_attachment()). It's done
+@@ -1535,7 +1485,7 @@ static int __prepare_dmabuf(struct vb2_buffer *vb)
+ 			if (ret) {
+ 				dprintk(q, 1, "failed to map dmabuf for plane %d\n",
+ 					plane);
+-				goto err_put_planes;
++				goto err_put_vb2_buf;
+ 			}
+ 			vb->planes[plane].dbuf_mapped = 1;
+ 		}
+@@ -1780,46 +1730,6 @@ int vb2_core_prepare_buf(struct vb2_queue *q, struct vb2_buffer *vb, void *pb)
+ }
+ EXPORT_SYMBOL_GPL(vb2_core_prepare_buf);
+ 
+-static void __vb2_buf_cancel(struct vb2_buffer *vb)
+-{
+-	struct media_request *req = vb->req_obj.req;
+-
+-	/*
+-	 * If a request is associated with this buffer, then
+-	 * call buf_request_cancel() to give the driver to complete()
+-	 * related request objects. Otherwise those objects would
+-	 * never complete.
+-	 */
+-	if (req) {
+-		enum media_request_state state;
+-		unsigned long flags;
+-
+-		spin_lock_irqsave(&req->lock, flags);
+-		state = req->state;
+-		spin_unlock_irqrestore(&req->lock, flags);
+-
+-		if (state == MEDIA_REQUEST_STATE_QUEUED)
+-			call_void_vb_qop(vb, buf_request_complete, vb);
+-	}
+-
+-	__vb2_buf_mem_finish(vb);
+-
+-	if (vb->prepared) {
+-		call_void_vb_qop(vb, buf_finish, vb);
+-		vb->prepared = 0;
+-	}
+-	__vb2_dqbuf(vb);
+-
+-	if (vb->req_obj.req) {
+-		media_request_object_unbind(&vb->req_obj);
+-		media_request_object_put(&vb->req_obj);
+-	}
+-	if (vb->request)
+-		media_request_put(vb->request);
+-	vb->request = NULL;
+-	vb->copied_timestamp = 0;
+-}
+-
+ int vb2_core_remove_bufs(struct vb2_queue *q, unsigned int start, unsigned int count)
+ {
+ 	unsigned int i, ret = 0;
+@@ -1849,10 +1759,6 @@ int vb2_core_remove_bufs(struct vb2_queue *q, unsigned int start, unsigned int c
+ 			goto unlock;
+ 		}
+ 	}
+-
+-	for (i = start; i < start + count; i++)
+-		__vb2_buf_cancel(vb2_get_buffer(q, i));
+-
+ 	__vb2_queue_free(q, start, count);
+ 	dprintk(q, 2, "%u buffers removed\n", count);
+ 
+@@ -2360,10 +2266,48 @@ static void __vb2_queue_cancel(struct vb2_queue *q)
+ 	 * be changed, so we can't move the buf_finish() to __vb2_dqbuf().
+ 	 */
+ 	for (i = 0; i < q->max_num_buffers; i++) {
+-		struct vb2_buffer *vb = vb2_get_buffer(q, i);
++		struct vb2_buffer *vb;
++		struct media_request *req;
++
++		vb = vb2_get_buffer(q, i);
++		if (!vb)
++			continue;
+ 
+-		if (vb)
+-			__vb2_buf_cancel(vb);
++		req = vb->req_obj.req;
++		/*
++		 * If a request is associated with this buffer, then
++		 * call buf_request_cancel() to give the driver to complete()
++		 * related request objects. Otherwise those objects would
++		 * never complete.
++		 */
++		if (req) {
++			enum media_request_state state;
++			unsigned long flags;
++
++			spin_lock_irqsave(&req->lock, flags);
++			state = req->state;
++			spin_unlock_irqrestore(&req->lock, flags);
++
++			if (state == MEDIA_REQUEST_STATE_QUEUED)
++				call_void_vb_qop(vb, buf_request_complete, vb);
++		}
++
++		__vb2_buf_mem_finish(vb);
++
++		if (vb->prepared) {
++			call_void_vb_qop(vb, buf_finish, vb);
++			vb->prepared = 0;
++		}
++		__vb2_dqbuf(vb);
++
++		if (vb->req_obj.req) {
++			media_request_object_unbind(&vb->req_obj);
++			media_request_object_put(&vb->req_obj);
++		}
++		if (vb->request)
++			media_request_put(vb->request);
++		vb->request = NULL;
++		vb->copied_timestamp = 0;
+ 	}
+ }
+ 
+diff --git a/drivers/media/common/videobuf2/videobuf2-dma-contig.c b/drivers/media/common/videobuf2/videobuf2-dma-contig.c
+index 9ce6284cd..9e3b3068d 100644
+--- a/drivers/media/common/videobuf2/videobuf2-dma-contig.c
++++ b/drivers/media/common/videobuf2/videobuf2-dma-contig.c
+@@ -824,6 +824,108 @@ const struct vb2_mem_ops vb2_dma_contig_memops = {
+ };
+ EXPORT_SYMBOL_GPL(vb2_dma_contig_memops);
+ 
++/*
++ * The direction to sync a plane in for a CPU access in direction dir: a
++ * mapping that is not bidirectional is synced in its own direction.
++ */
++static enum dma_data_direction vb2_dc_sync_dir(struct vb2_dc_buf *buf,
++					       enum dma_data_direction dir)
++{
++	return buf->dma_dir == DMA_BIDIRECTIONAL ? dir : buf->dma_dir;
++}
++
++/**
++ * vb2_dma_contig_plane_begin_cpu_access() - begin CPU access to a plane
++ * @vb:		buffer the plane belongs to
++ * @plane_no:	plane number
++ * @dir:	direction of the CPU access, as for dma_buf_begin_cpu_access():
++ *		DMA_FROM_DEVICE to read, DMA_TO_DEVICE to write,
++ *		DMA_BIDIRECTIONAL for both
++ *
++ * Makes the memory of a plane coherent for the CPU, so that a driver can read
++ * it through vb2_plane_vaddr() while the buffer is owned by the driver, after
++ * the device wrote to it. This is needed for buffers that are not coherent:
++ * MMAP buffers allocated with V4L2_MEMORY_FLAG_NON_COHERENT, USERPTR buffers,
++ * and DMABUF buffers whose exporter caches them.
++ *
++ * For a DMABUF buffer this waits for the fences of the dma_buf: for a read,
++ * those of its writers only.
++ *
++ * Must be followed by vb2_dma_contig_plane_end_cpu_access() with the same
++ * direction before the device uses the buffer again or the buffer is returned
++ * to userspace.
++ *
++ * Return: 0 on success, -EINVAL for a plane that does not exist or has no
++ * memory, a negative error code from the DMABUF exporter otherwise.
++ */
++int vb2_dma_contig_plane_begin_cpu_access(struct vb2_buffer *vb,
++					  unsigned int plane_no,
++					  enum dma_data_direction dir)
++{
++	struct vb2_dc_buf *buf;
++
++	if (plane_no >= vb->num_planes || !vb->planes[plane_no].mem_priv)
++		return -EINVAL;
++	buf = vb->planes[plane_no].mem_priv;
++
++	if (buf->db_attach)
++		return dma_buf_begin_cpu_access(buf->db_attach->dmabuf, dir);
++
++	if (!buf->non_coherent_mem || !buf->dma_sgt)
++		return 0;
++
++	if (buf->vaddr)
++		invalidate_kernel_vmap_range(buf->vaddr, buf->size);
++	dma_sync_sgtable_for_cpu(buf->dev, buf->dma_sgt,
++				 vb2_dc_sync_dir(buf, dir));
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(vb2_dma_contig_plane_begin_cpu_access);
++
++/**
++ * vb2_dma_contig_plane_end_cpu_access() - end CPU access to a plane
++ * @vb:		buffer the plane belongs to
++ * @plane_no:	plane number
++ * @dir:	direction of the CPU access, as given to
++ *		vb2_dma_contig_plane_begin_cpu_access()
++ *
++ * Makes what the CPU wrote to a plane through vb2_plane_vaddr() visible to
++ * the device and to the cache maintenance done when the buffer is returned
++ * to userspace. Ends the access begun by
++ * vb2_dma_contig_plane_begin_cpu_access(). A driver that writes to a buffer
++ * of a queue whose DMA direction is DMA_FROM_DEVICE must make the queue
++ * bidirectional, as syncing such a buffer for the device may discard what
++ * the CPU wrote.
++ *
++ * Return: 0 on success, -EINVAL for a plane that does not exist or has no
++ * memory, a negative error code from the DMABUF exporter otherwise.
++ */
++int vb2_dma_contig_plane_end_cpu_access(struct vb2_buffer *vb,
++					unsigned int plane_no,
++					enum dma_data_direction dir)
++{
++	struct vb2_dc_buf *buf;
++
++	if (plane_no >= vb->num_planes || !vb->planes[plane_no].mem_priv)
++		return -EINVAL;
++	buf = vb->planes[plane_no].mem_priv;
++
++	if (buf->db_attach)
++		return dma_buf_end_cpu_access(buf->db_attach->dmabuf, dir);
++
++	if (!buf->non_coherent_mem || !buf->dma_sgt)
++		return 0;
++
++	if (buf->vaddr)
++		flush_kernel_vmap_range(buf->vaddr, buf->size);
++	dma_sync_sgtable_for_device(buf->dev, buf->dma_sgt,
++				    vb2_dc_sync_dir(buf, dir));
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(vb2_dma_contig_plane_end_cpu_access);
++
+ /**
+  * vb2_dma_contig_set_max_seg_size() - configure DMA max segment size
+  * @dev:	device for configuring DMA parameters
+diff --git a/drivers/media/platform/mediatek/mdp/mtk_mdp_comp.c b/drivers/media/platform/mediatek/mdp/mtk_mdp_comp.c
+index 3501ac411..69000e1f3 100644
+--- a/drivers/media/platform/mediatek/mdp/mtk_mdp_comp.c
++++ b/drivers/media/platform/mediatek/mdp/mtk_mdp_comp.c
+@@ -7,23 +7,48 @@
+ #include <linux/clk.h>
+ #include <linux/device.h>
+ #include <linux/of.h>
++#include <linux/of_platform.h>
++#include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
+ 
+ #include "mtk_mdp_comp.h"
+ 
+ 
+-void mtk_mdp_comp_clock_on(struct device *dev, struct mtk_mdp_comp *comp)
++int mtk_mdp_comp_clock_on(struct device *dev, struct mtk_mdp_comp *comp)
+ {
+ 	int i, err;
+ 
++	if (comp->dev) {
++		err = pm_runtime_resume_and_get(comp->dev);
++		if (err < 0) {
++			dev_err(dev, "failed to power on, err %d. type:%d\n",
++				err, comp->type);
++			return err;
++		}
++	}
++
+ 	for (i = 0; i < ARRAY_SIZE(comp->clk); i++) {
+ 		if (IS_ERR(comp->clk[i]))
+ 			continue;
+ 		err = clk_prepare_enable(comp->clk[i]);
+-		if (err)
++		if (err) {
+ 			dev_err(dev,
+ 			"failed to enable clock, err %d. type:%d i:%d\n",
+ 				err, comp->type, i);
++			goto err_clk;
++		}
+ 	}
++
++	return 0;
++
++err_clk:
++	while (--i >= 0)
++		if (!IS_ERR(comp->clk[i]))
++			clk_disable_unprepare(comp->clk[i]);
++	if (comp->dev)
++		pm_runtime_put(comp->dev);
++
++	return err;
+ }
+ 
+ void mtk_mdp_comp_clock_off(struct device *dev, struct mtk_mdp_comp *comp)
+@@ -35,6 +60,47 @@ void mtk_mdp_comp_clock_off(struct device *dev, struct mtk_mdp_comp *comp)
+ 			continue;
+ 		clk_disable_unprepare(comp->clk[i]);
+ 	}
++
++	if (comp->dev)
++		pm_runtime_put(comp->dev);
++}
++
++/*
++ * Each DMA engine reaches memory through an SMI larb, and the IOMMU driver
++ * links the device of each engine to its larb, so that runtime PM of the
++ * device powers the larb. The MDP device is RDMA0, behind larb0; the other
++ * engines have no driver, and nothing powered their larb. The firmware
++ * drives RDMA1 and WROT1, which are behind larb4: with larb4 off, their
++ * memory requests stall, and every job ends without writing anything.
++ * Power the other DMA engines through runtime PM of their own devices.
++ */
++static void mtk_mdp_comp_get_dev(struct device *dev, struct device_node *node,
++				 struct mtk_mdp_comp *comp)
++{
++	struct platform_device *pdev;
++
++	if (comp->type == MTK_MDP_RSZ || node == dev->of_node)
++		return;
++
++	pdev = of_find_device_by_node(node);
++	if (!pdev) {
++		dev_warn(dev, "no device for %pOF, its larb is not powered\n",
++			 node);
++		return;
++	}
++
++	comp->dev = &pdev->dev;
++	pm_runtime_enable(comp->dev);
++}
++
++static void mtk_mdp_comp_put_dev(struct mtk_mdp_comp *comp)
++{
++	if (!comp->dev)
++		return;
++
++	pm_runtime_disable(comp->dev);
++	put_device(comp->dev);
++	comp->dev = NULL;
+ }
+ 
+ int mtk_mdp_comp_init(struct device *dev, struct device_node *node,
+@@ -60,6 +126,8 @@ int mtk_mdp_comp_init(struct device *dev, struct device_node *node,
+ 			break;
+ 	}
+ 
++	mtk_mdp_comp_get_dev(dev, node, comp);
++
+ 	return 0;
+ 
+ put_dev:
+@@ -70,5 +138,6 @@ int mtk_mdp_comp_init(struct device *dev, struct device_node *node,
+ 
+ void mtk_mdp_comp_deinit(struct device *dev, struct mtk_mdp_comp *comp)
+ {
++	mtk_mdp_comp_put_dev(comp);
+ 	of_node_put(comp->dev_node);
+ }
+diff --git a/drivers/media/platform/mediatek/mdp/mtk_mdp_comp.h b/drivers/media/platform/mediatek/mdp/mtk_mdp_comp.h
+index c9098d874..029a1716a 100644
+--- a/drivers/media/platform/mediatek/mdp/mtk_mdp_comp.h
++++ b/drivers/media/platform/mediatek/mdp/mtk_mdp_comp.h
+@@ -25,12 +25,15 @@ enum mtk_mdp_comp_type {
+  * struct mtk_mdp_comp - the MDP's function component data
+  * @node:	list node to track sibing MDP components
+  * @dev_node:	component device node
++ * @dev:	device of a DMA component other than the MDP device itself,
++ *		whose runtime PM powers the SMI larb of the component
+  * @clk:	clocks required for component
+  * @type:	component type
+  */
+ struct mtk_mdp_comp {
+ 	struct list_head	node;
+ 	struct device_node	*dev_node;
++	struct device		*dev;
+ 	struct clk		*clk[2];
+ 	enum mtk_mdp_comp_type	type;
+ };
+@@ -39,9 +42,8 @@ int mtk_mdp_comp_init(struct device *dev, struct device_node *node,
+ 		      struct mtk_mdp_comp *comp,
+ 		      enum mtk_mdp_comp_type comp_type);
+ void mtk_mdp_comp_deinit(struct device *dev, struct mtk_mdp_comp *comp);
+-void mtk_mdp_comp_clock_on(struct device *dev, struct mtk_mdp_comp *comp);
++int mtk_mdp_comp_clock_on(struct device *dev, struct mtk_mdp_comp *comp);
+ void mtk_mdp_comp_clock_off(struct device *dev, struct mtk_mdp_comp *comp);
+ 
+-extern struct platform_driver mtk_mdp_pm_component_driver;
+ 
+ #endif /* __MTK_MDP_COMP_H__ */
+diff --git a/drivers/media/platform/mediatek/mdp/mtk_mdp_core.c b/drivers/media/platform/mediatek/mdp/mtk_mdp_core.c
+index 5687a27d9..87fd3f51a 100644
+--- a/drivers/media/platform/mediatek/mdp/mtk_mdp_core.c
++++ b/drivers/media/platform/mediatek/mdp/mtk_mdp_core.c
+@@ -6,7 +6,6 @@
+  */
+ 
+ #include <linux/clk.h>
+-#include <linux/component.h>
+ #include <linux/device.h>
+ #include <linux/errno.h>
+ #include <linux/interrupt.h>
+@@ -52,13 +51,25 @@ static const struct of_device_id mtk_mdp_of_ids[] = {
+ };
+ MODULE_DEVICE_TABLE(of, mtk_mdp_of_ids);
+ 
+-static void mtk_mdp_clock_on(struct mtk_mdp_dev *mdp)
++static int mtk_mdp_clock_on(struct mtk_mdp_dev *mdp)
+ {
+ 	struct device *dev = &mdp->pdev->dev;
+ 	struct mtk_mdp_comp *comp_node;
++	int ret;
+ 
+-	list_for_each_entry(comp_node, &mdp->comp_list, node)
+-		mtk_mdp_comp_clock_on(dev, comp_node);
++	list_for_each_entry(comp_node, &mdp->comp_list, node) {
++		ret = mtk_mdp_comp_clock_on(dev, comp_node);
++		if (ret)
++			goto err_off;
++	}
++
++	return 0;
++
++err_off:
++	list_for_each_entry_continue_reverse(comp_node, &mdp->comp_list, node)
++		mtk_mdp_comp_clock_off(dev, comp_node);
++
++	return ret;
+ }
+ 
+ static void mtk_mdp_clock_off(struct mtk_mdp_dev *mdp)
+@@ -78,10 +89,19 @@ static void mtk_mdp_wdt_worker(struct work_struct *work)
+ 
+ 	mtk_mdp_err("Watchdog timeout");
+ 
++	/*
++	 * The reset stopped the firmware and its instances with it: no more
++	 * jobs for these contexts, and no DEINIT for an instance that is gone.
++	 */
++	mutex_lock(&mdp->lock);
+ 	list_for_each_entry(ctx, &mdp->ctx_list, list) {
+ 		mtk_mdp_dbg(0, "[%d] Change as state error", ctx->id);
+-		mtk_mdp_ctx_state_lock_set(ctx, MTK_MDP_CTX_ERROR);
++		mutex_lock(&ctx->slock);
++		ctx->state |= MTK_MDP_CTX_ERROR;
++		ctx->state &= ~MTK_MDP_VPU_INIT;
++		mutex_unlock(&ctx->slock);
+ 	}
++	mutex_unlock(&mdp->lock);
+ }
+ 
+ static void mtk_mdp_reset_handler(void *priv)
+@@ -103,50 +123,12 @@ void mtk_mdp_unregister_component(struct mtk_mdp_dev *mdp,
+ 	list_del(&comp->node);
+ }
+ 
+-static int mtk_mdp_compare_component(struct device *dev, void *data)
+-{
+-	return dev->of_node == data;
+-}
+-
+-static void mtk_mdp_release_component(struct device *dev, void *data)
+-{
+-	of_node_put(data);
+-}
+-
+-static int mtk_mdp_master_bind(struct device *dev)
+-{
+-	struct mtk_mdp_dev *mdp = dev_get_drvdata(dev);
+-	int ret;
+-
+-	ret = component_bind_all(dev, mdp);
+-	if (ret)
+-		return ret;
+-	ret = mtk_mdp_register_m2m_device(mdp);
+-	if (ret)
+-		component_unbind_all(dev, mdp);
+-	return ret;
+-}
+-
+-static void mtk_mdp_master_unbind(struct device *dev)
+-{
+-	struct mtk_mdp_dev *mdp = dev_get_drvdata(dev);
+-
+-	mtk_mdp_unregister_m2m_device(mdp);
+-	component_unbind_all(dev, mdp);
+-}
+-
+-static const struct component_master_ops mtk_mdp_master_ops = {
+-	.bind = mtk_mdp_master_bind,
+-	.unbind = mtk_mdp_master_unbind,
+-};
+-
+ static int mtk_mdp_probe(struct platform_device *pdev)
+ {
+ 	struct mtk_mdp_dev *mdp;
+ 	struct device *dev = &pdev->dev;
+ 	struct device_node *node, *parent;
+ 	struct mtk_mdp_comp *comp, *comp_temp;
+-	struct component_match *match = NULL;
+ 	int ret = 0;
+ 
+ 	mdp = devm_kzalloc_obj(dev, *mdp);
+@@ -171,8 +153,6 @@ static int mtk_mdp_probe(struct platform_device *pdev)
+ 		parent = dev->of_node->parent;
+ 	}
+ 
+-	mdp->use_components = parent != dev->of_node;
+-
+ 	/* Iterate over sibling MDP function blocks */
+ 	for_each_child_of_node(parent, node) {
+ 		const struct of_device_id *of_id;
+@@ -204,26 +184,6 @@ static int mtk_mdp_probe(struct platform_device *pdev)
+ 		}
+ 
+ 		mtk_mdp_register_component(mdp, comp);
+-		if (mdp->use_components && node != dev->of_node) {
+-			struct device_node *match_node = of_node_get(node);
+-
+-			component_match_add_release(dev, &match,
+-						    mtk_mdp_release_component,
+-						    mtk_mdp_compare_component,
+-						    match_node);
+-			if (IS_ERR(match)) {
+-				ret = PTR_ERR(match);
+-				/* The failed entry did not consume this reference. */
+-				of_node_put(match_node);
+-				of_node_put(node);
+-				goto err_comp;
+-			}
+-		}
+-	}
+-
+-	if (mdp->use_components && !match) {
+-		ret = -ENODEV;
+-		goto err_comp;
+ 	}
+ 
+ 	mdp->job_wq = create_singlethread_workqueue(MTK_MDP_MODULE_NAME);
+@@ -248,6 +208,12 @@ static int mtk_mdp_probe(struct platform_device *pdev)
+ 		goto err_dev_register;
+ 	}
+ 
++	ret = mtk_mdp_register_m2m_device(mdp);
++	if (ret) {
++		v4l2_err(&mdp->v4l2_dev, "Failed to init mem2mem device\n");
++		goto err_m2m_register;
++	}
++
+ 	mdp->vpu_dev = vpu_get_plat_device(pdev);
+ 	if (!mdp->vpu_dev) {
+ 		dev_err(&pdev->dev, "Failed to get vpu device\n");
+@@ -271,25 +237,18 @@ static int mtk_mdp_probe(struct platform_device *pdev)
+ 	}
+ 
+ 	pm_runtime_enable(dev);
+-	if (mdp->use_components)
+-		ret = component_master_add_with_match(dev, &mtk_mdp_master_ops,
+-						      match);
+-	else
+-		ret = mtk_mdp_register_m2m_device(mdp);
+-	if (ret)
+-		goto err_register_components;
+ 	dev_dbg(dev, "mdp-%d registered successfully\n", mdp->id);
+ 
+ 	return 0;
+ 
+-err_register_components:
+-	pm_runtime_disable(dev);
+-	vb2_dma_contig_clear_max_seg_size(dev);
+-
+ err_reg_handler:
++	vpu_wdt_unreg_handler(mdp->vpu_dev, mdp);
+ 	platform_device_put(mdp->vpu_dev);
+ 
+ err_vpu_get_dev:
++	mtk_mdp_unregister_m2m_device(mdp);
++
++err_m2m_register:
+ 	v4l2_device_unregister(&mdp->v4l2_dev);
+ 
+ err_dev_register:
+@@ -315,13 +274,11 @@ static void mtk_mdp_remove(struct platform_device *pdev)
+ 	struct mtk_mdp_dev *mdp = platform_get_drvdata(pdev);
+ 	struct mtk_mdp_comp *comp, *comp_temp;
+ 
+-	if (mdp->use_components)
+-		component_master_del(&pdev->dev, &mtk_mdp_master_ops);
+-	else
+-		mtk_mdp_unregister_m2m_device(mdp);
+ 	pm_runtime_disable(&pdev->dev);
+ 	vb2_dma_contig_clear_max_seg_size(&pdev->dev);
++	vpu_wdt_unreg_handler(mdp->vpu_dev, mdp);
+ 	platform_device_put(mdp->vpu_dev);
++	mtk_mdp_unregister_m2m_device(mdp);
+ 	v4l2_device_unregister(&mdp->v4l2_dev);
+ 
+ 	destroy_workqueue(mdp->wdt_wq);
+@@ -349,9 +306,7 @@ static int __maybe_unused mtk_mdp_pm_resume(struct device *dev)
+ {
+ 	struct mtk_mdp_dev *mdp = dev_get_drvdata(dev);
+ 
+-	mtk_mdp_clock_on(mdp);
+-
+-	return 0;
++	return mtk_mdp_clock_on(mdp);
+ }
+ 
+ static int __maybe_unused mtk_mdp_suspend(struct device *dev)
+@@ -385,25 +340,7 @@ static struct platform_driver mtk_mdp_driver = {
+ 	}
+ };
+ 
+-static struct platform_driver * const mtk_mdp_drivers[] = {
+-	&mtk_mdp_pm_component_driver,
+-	&mtk_mdp_driver,
+-};
+-
+-static int __init mtk_mdp_init(void)
+-{
+-	return platform_register_drivers(mtk_mdp_drivers,
+-					 ARRAY_SIZE(mtk_mdp_drivers));
+-}
+-
+-static void __exit mtk_mdp_exit(void)
+-{
+-	platform_unregister_drivers(mtk_mdp_drivers,
+-				    ARRAY_SIZE(mtk_mdp_drivers));
+-}
+-
+-module_init(mtk_mdp_init);
+-module_exit(mtk_mdp_exit);
++module_platform_driver(mtk_mdp_driver);
+ 
+ MODULE_AUTHOR("Houlong Wei <houlong.wei@mediatek.com>");
+ MODULE_DESCRIPTION("Mediatek image processor driver");
+diff --git a/drivers/media/platform/mediatek/mdp/mtk_mdp_core.h b/drivers/media/platform/mediatek/mdp/mtk_mdp_core.h
+index c9004e44c..1b3663796 100644
+--- a/drivers/media/platform/mediatek/mdp/mtk_mdp_core.h
++++ b/drivers/media/platform/mediatek/mdp/mtk_mdp_core.h
+@@ -133,7 +133,6 @@ struct mtk_mdp_variant {
+  * struct mtk_mdp_dev - abstraction for image processor entity
+  * @lock:	the mutex protecting this data structure
+  * @vpulock:	the mutex protecting the communication with VPU
+- * @use_components: use sibling component PM supplier links
+  * @pdev:	pointer to the image processor platform device
+  * @variant:	the IP variant information
+  * @id:		image processor device index (0..MTK_MDP_MAX_DEVS)
+@@ -148,12 +147,15 @@ struct mtk_mdp_variant {
+  * @id_counter:	An integer id given to the next opened context
+  * @wdt_wq:	work queue for VPU watchdog
+  * @wdt_work:	worker for VPU watchdog
++ * @ipi_vpu:	instance of the message in flight to the VPU, under vpulock
++ * @ipi_ack:	the reply that message expects
++ * @ipi_bad_reply: the VPU answered that message with a reply for another
++ *		message, under vpulock
+  */
+ struct mtk_mdp_dev {
+ 	struct mutex			lock;
+ 	struct mutex			vpulock;
+ 	struct platform_device		*pdev;
+-	bool				use_components;
+ 	struct mtk_mdp_variant		*variant;
+ 	u16				id;
+ 	struct list_head		comp_list;
+@@ -167,6 +169,9 @@ struct mtk_mdp_dev {
+ 	unsigned long			id_counter;
+ 	struct workqueue_struct		*wdt_wq;
+ 	struct work_struct		wdt_work;
++	struct mtk_mdp_vpu		*ipi_vpu;
++	u32				ipi_ack;
++	bool				ipi_bad_reply;
+ };
+ 
+ /**
+diff --git a/drivers/media/platform/mediatek/mdp/mtk_mdp_m2m.c b/drivers/media/platform/mediatek/mdp/mtk_mdp_m2m.c
+index d2e19ba9d..21bb46c4c 100644
+--- a/drivers/media/platform/mediatek/mdp/mtk_mdp_m2m.c
++++ b/drivers/media/platform/mediatek/mdp/mtk_mdp_m2m.c
+@@ -38,10 +38,9 @@ struct mtk_mdp_pix_limit {
+ 	u16 target_rot_en_h;
+ };
+ 
+-/* MT21C is laid out in tiles of 16x32 pixels */
+ static struct mtk_mdp_pix_align mtk_mdp_size_align = {
+ 	.org_w			= 16,
+-	.org_h			= 32,
++	.org_h			= 16,
+ 	.target_w		= 2,
+ 	.target_h		= 2,
+ };
+@@ -79,6 +78,14 @@ static const struct mtk_mdp_fmt mtk_mdp_formats[] = {
+ 		.num_comp	= 3,
+ 		.flags		= MTK_MDP_FMT_FLAG_OUTPUT |
+ 				  MTK_MDP_FMT_FLAG_CAPTURE,
++	}, {
++		.pixelformat	= V4L2_PIX_FMT_NV12,
++		.depth		= { 12 },
++		.row_depth	= { 8 },
++		.num_planes	= 1,
++		.num_comp	= 2,
++		.flags		= MTK_MDP_FMT_FLAG_OUTPUT |
++				  MTK_MDP_FMT_FLAG_CAPTURE,
+ 	}
+ };
+ 
+@@ -180,6 +187,7 @@ static const struct mtk_mdp_fmt *mtk_mdp_try_fmt_mplane(struct mtk_mdp_ctx *ctx,
+ 	const struct mtk_mdp_fmt *fmt;
+ 	u32 max_w, max_h, align_w, align_h;
+ 	u32 min_w, min_h, org_w, org_h;
++	u32 bpl, min_bpl, max_bpl;
+ 	int i;
+ 
+ 	fmt = mtk_mdp_find_fmt(pix_mp->pixelformat, f->type);
+@@ -231,15 +239,6 @@ static const struct mtk_mdp_fmt *mtk_mdp_try_fmt_mplane(struct mtk_mdp_ctx *ctx,
+ 	org_w = pix_mp->width;
+ 	org_h = pix_mp->height;
+ 
+-	/*
+-	 * A tiled source covers whole tiles: round up, so that the picture
+-	 * is not cut, and leave the visible part to the crop rectangle.
+-	 */
+-	if (fmt->align && V4L2_TYPE_IS_OUTPUT(f->type)) {
+-		pix_mp->width = ALIGN(pix_mp->width, align_w);
+-		pix_mp->height = ALIGN(pix_mp->height, align_h);
+-	}
+-
+ 	mtk_mdp_bound_align_image(&pix_mp->width, min_w, max_w, align_w,
+ 				  &pix_mp->height, min_h, max_h, align_h);
+ 
+@@ -248,16 +247,43 @@ static const struct mtk_mdp_fmt *mtk_mdp_try_fmt_mplane(struct mtk_mdp_ctx *ctx,
+ 			    org_w, org_h, pix_mp->width, pix_mp->height);
+ 	pix_mp->num_planes = fmt->num_planes;
+ 
+-	for (i = 0; i < pix_mp->num_planes; ++i) {
+-		int bpl = (pix_mp->width * fmt->row_depth[i]) / 8;
+-		int sizeimage = (pix_mp->width * pix_mp->height *
+-			fmt->depth[i]) / 8;
++	/*
++	 * Lines may be longer than the image is wide, except in the block
++	 * format, whose layout is fixed by the decoder. The firmware sees such
++	 * a frame as one as wide as a line (mtk_mdp_frame_pitch_width()), so a
++	 * line has to meet the width alignment too. The pitch of the chroma
++	 * planes follows from the pitch of the luma plane.
++	 */
++	min_bpl = pix_mp->width * fmt->row_depth[0] / 8;
++	if (fmt->pixelformat == V4L2_PIX_FMT_MT21C) {
++		bpl = min_bpl;
++	} else {
++		max_bpl = max_w * fmt->row_depth[0] / 8;
++		bpl = clamp(pix_mp->plane_fmt[0].bytesperline, min_bpl, max_bpl);
++		bpl = round_up(bpl * 8 / fmt->row_depth[0], align_w) *
++		      fmt->row_depth[0] / 8;
++	}
+ 
+-		pix_mp->plane_fmt[i].bytesperline = bpl;
++	for (i = 0; i < pix_mp->num_planes; ++i) {
++		u32 plane_bpl = bpl * fmt->row_depth[i] / fmt->row_depth[0];
++		u32 sizeimage = plane_bpl * pix_mp->height * fmt->depth[i] /
++				fmt->row_depth[i];
++
++		/*
++		 * A larger sizeimage is kept. For MT21C it has to be: the
++		 * decoder puts the footer of each plane (the sizes of its
++		 * compressed blocks) at the end of the plane size it was
++		 * given, its CAPTURE sizeimage, which is larger than the tiles
++		 * alone. The firmware is given the plane sizes set here, so
++		 * userspace must pass the decoder's CAPTURE sizeimage on the
++		 * OUTPUT queue for the planes to end where the footers are.
++		 */
++		pix_mp->plane_fmt[i].bytesperline = plane_bpl;
+ 		if (pix_mp->plane_fmt[i].sizeimage < sizeimage)
+ 			pix_mp->plane_fmt[i].sizeimage = sizeimage;
+-		mtk_mdp_dbg(2, "[%d] p%d, bpl:%d, sizeimage:%u (%u)", ctx->id,
+-			    i, bpl, pix_mp->plane_fmt[i].sizeimage, sizeimage);
++		mtk_mdp_dbg(2, "[%d] p%d, bpl:%u, sizeimage:%u (%u)", ctx->id,
++			    i, plane_bpl, pix_mp->plane_fmt[i].sizeimage,
++			    sizeimage);
+ 	}
+ 
+ 	return fmt;
+@@ -438,27 +464,21 @@ static void mtk_mdp_prepare_addr(struct mtk_mdp_ctx *ctx,
+ 				 struct mtk_mdp_frame *frame,
+ 				 struct mtk_mdp_addr *addr)
+ {
+-	u32 pix_size, planes, i;
++	u32 planes, comps, i;
+ 
+-	pix_size = frame->width * frame->height;
+ 	planes = min_t(u32, frame->fmt->num_planes, ARRAY_SIZE(addr->addr));
++	comps = min_t(u32, frame->fmt->num_comp, ARRAY_SIZE(addr->addr));
+ 	for (i = 0; i < planes; i++)
+ 		addr->addr[i] = vb2_dma_contig_plane_dma_addr(vb, i);
+ 
+-	if (planes == 1) {
+-		if (frame->fmt->pixelformat == V4L2_PIX_FMT_YVU420) {
+-			addr->addr[1] = (dma_addr_t)(addr->addr[0] + pix_size);
+-			addr->addr[2] = (dma_addr_t)(addr->addr[1] +
+-					(pix_size >> 2));
+-		} else {
+-			dev_err(&ctx->mdp_dev->pdev->dev,
+-				"Invalid pixelformat:0x%x\n",
+-				frame->fmt->pixelformat);
+-		}
+-	}
+-	mtk_mdp_dbg(3, "[%d] planes:%d, size:%d, addr:%p,%p,%p",
+-		    ctx->id, planes, pix_size, (void *)addr->addr[0],
+-		    (void *)addr->addr[1], (void *)addr->addr[2]);
++	/* The other colour planes of a single-plane format follow plane 0. */
++	for (; i < comps; i++)
++		addr->addr[i] = addr->addr[i - 1] +
++				mtk_mdp_frame_plane_size(frame, i - 1);
++
++	mtk_mdp_dbg(3, "[%d] planes:%d, addr:%pad,%pad,%pad",
++		    ctx->id, comps, &addr->addr[0], &addr->addr[1],
++		    &addr->addr[2]);
+ }
+ 
+ static void mtk_mdp_m2m_get_bufs(struct mtk_mdp_ctx *ctx)
+@@ -514,6 +534,13 @@ static void mtk_mdp_m2m_worker(struct work_struct *work)
+ 		goto worker_end;
+ 	}
+ 
++	/* the job description goes into memory the firmware gave at INIT */
++	if (IS_ERR_OR_NULL(ctx->vpu.vsi)) {
++		dev_err(&mdp->pdev->dev, "[%d] no firmware instance\n",
++			ctx->id);
++		goto worker_end;
++	}
++
+ 	mtk_mdp_m2m_get_bufs(ctx);
+ 
+ 	mtk_mdp_hw_set_input_addr(ctx, &ctx->s_frame.addr);
+@@ -531,6 +558,9 @@ static void mtk_mdp_m2m_worker(struct work_struct *work)
+ 	ret = mtk_mdp_vpu_process(&ctx->vpu);
+ 	if (ret) {
+ 		dev_err(&mdp->pdev->dev, "processing failed: %d", ret);
++		/* replies and messages are out of step: no more jobs */
++		if (ret == -EPROTO)
++			mtk_mdp_ctx_state_lock_set(ctx, MTK_MDP_CTX_ERROR);
+ 		goto worker_end;
+ 	}
+ 
+@@ -556,6 +586,17 @@ static int mtk_mdp_m2m_queue_setup(struct vb2_queue *vq,
+ 	int i;
+ 
+ 	frame = mtk_mdp_ctx_get_frame(ctx, vq->type);
++
++	/* CREATE_BUFS: the buffers must fit the current format */
++	if (*num_planes) {
++		if (*num_planes != frame->fmt->num_planes)
++			return -EINVAL;
++		for (i = 0; i < frame->fmt->num_planes; i++)
++			if (sizes[i] < frame->payload[i])
++				return -EINVAL;
++		return 0;
++	}
++
+ 	*num_planes = frame->fmt->num_planes;
+ 	for (i = 0; i < frame->fmt->num_planes; i++)
+ 		sizes[i] = frame->payload[i];
+@@ -573,6 +614,21 @@ static int mtk_mdp_m2m_buf_prepare(struct vb2_buffer *vb)
+ 
+ 	frame = mtk_mdp_ctx_get_frame(ctx, vb->vb2_queue->type);
+ 
++	/*
++	 * The hardware reads and writes as much of each plane as the format
++	 * says, whatever the buffer: a DMABUF or a buffer from CREATE_BUFS can
++	 * be smaller.
++	 */
++	for (i = 0; i < frame->fmt->num_planes; i++) {
++		if (vb2_plane_size(vb, i) < frame->payload[i]) {
++			dev_dbg(&ctx->mdp_dev->pdev->dev,
++				"[%d] plane %d is %lu bytes, needs %lu\n",
++				ctx->id, i, vb2_plane_size(vb, i),
++				frame->payload[i]);
++			return -EINVAL;
++		}
++	}
++
+ 	if (!V4L2_TYPE_IS_OUTPUT(vb->vb2_queue->type)) {
+ 		for (i = 0; i < frame->fmt->num_planes; i++)
+ 			vb2_set_plane_payload(vb, i, frame->payload[i]);
+@@ -660,10 +716,8 @@ static int mtk_mdp_m2m_g_fmt_mplane(struct file *file, void *fh,
+ 		    pix_mp->width, pix_mp->height);
+ 
+ 	for (i = 0; i < pix_mp->num_planes; ++i) {
+-		pix_mp->plane_fmt[i].bytesperline = (frame->width *
+-			frame->fmt->row_depth[i]) / 8;
+-		pix_mp->plane_fmt[i].sizeimage = (frame->width *
+-			frame->height * frame->fmt->depth[i]) / 8;
++		pix_mp->plane_fmt[i].bytesperline = frame->pitch[i];
++		pix_mp->plane_fmt[i].sizeimage = frame->payload[i];
+ 
+ 		mtk_mdp_dbg(2, "[%d] p%d, bpl:%d, sizeimage:%d", ctx->id, i,
+ 			    pix_mp->plane_fmt[i].bytesperline,
+@@ -701,14 +755,18 @@ static int mtk_mdp_m2m_s_fmt_mplane(struct file *file, void *fh,
+ 		mtk_mdp_err("[%d] try_fmt failed, type:%d", ctx->id, f->type);
+ 		return -EINVAL;
+ 	}
+-	frame->fmt = fmt;
+ 
++	/*
++	 * Allocated buffers have the plane count and sizes of the format they
++	 * were allocated for: no change until they are freed.
++	 */
+ 	vq = v4l2_m2m_get_vq(ctx->m2m_ctx, f->type);
+-	if (vb2_is_streaming(vq)) {
+-		dev_info(&ctx->mdp_dev->pdev->dev, "queue %d busy", f->type);
++	if (vb2_is_busy(vq)) {
++		dev_dbg(&ctx->mdp_dev->pdev->dev, "queue %d busy", f->type);
+ 		return -EBUSY;
+ 	}
+ 
++	frame->fmt = fmt;
+ 	pix_mp = &f->fmt.pix_mp;
+ 	for (i = 0; i < frame->fmt->num_planes; i++) {
+ 		frame->payload[i] = pix_mp->plane_fmt[i].sizeimage;
+@@ -848,6 +906,7 @@ static int mtk_mdp_m2m_s_selection(struct file *file, void *fh,
+ 	struct mtk_mdp_ctx *ctx = file_to_ctx(file);
+ 	struct mtk_mdp_frame *frame;
+ 	struct v4l2_rect new_r;
++	struct mtk_mdp_variant *variant = ctx->mdp_dev->variant;
+ 	int ret;
+ 	bool valid = false;
+ 
+@@ -874,12 +933,24 @@ static int mtk_mdp_m2m_s_selection(struct file *file, void *fh,
+ 	else
+ 		frame = &ctx->d_frame;
+ 
+-	/*
+-	 * The scaling ratio is not checked here: the other side's size may
+-	 * still change, and a client that sets the source crop before the
+-	 * destination format would be refused. The firmware refuses an
+-	 * unsupported ratio when processing.
+-	 */
++	/* Check to see if scaling ratio is within supported range */
++	if (V4L2_TYPE_IS_OUTPUT(s->type))
++		ret = mtk_mdp_check_scaler_ratio(variant, new_r.width,
++			new_r.height, ctx->d_frame.crop.width,
++			ctx->d_frame.crop.height,
++			ctx->ctrls.rotate->val);
++	else
++		ret = mtk_mdp_check_scaler_ratio(variant,
++			ctx->s_frame.crop.width,
++			ctx->s_frame.crop.height, new_r.width,
++			new_r.height, ctx->ctrls.rotate->val);
++
++	if (ret) {
++		dev_info(&ctx->mdp_dev->pdev->dev,
++			"Out of scaler range");
++		return -EINVAL;
++	}
++
+ 	s->r = new_r;
+ 	frame->crop = new_r;
+ 
+@@ -1083,20 +1154,20 @@ static int mtk_mdp_m2m_open(struct file *file)
+ 		goto error_m2m_ctx;
+ 	}
+ 	ctx->fh.m2m_ctx = ctx->m2m_ctx;
+-	if (mdp->ctx_num++ == 0) {
+-		ret = vpu_load_firmware(mdp->vpu_dev);
+-		if (ret < 0) {
+-			dev_err(&mdp->pdev->dev,
+-				"vpu_load_firmware failed %d\n", ret);
+-			goto err_load_vpu;
+-		}
++	mdp->ctx_num++;
++	/* at every open: a VPU reset stops the firmware that other contexts had */
++	ret = vpu_load_firmware(mdp->vpu_dev);
++	if (ret < 0) {
++		dev_err(&mdp->pdev->dev,
++			"vpu_load_firmware failed %d\n", ret);
++		goto err_load_vpu;
++	}
+ 
+-		ret = mtk_mdp_vpu_register(mdp->pdev);
+-		if (ret < 0) {
+-			dev_err(&mdp->pdev->dev,
+-				"mdp_vpu register failed %d\n", ret);
+-			goto err_load_vpu;
+-		}
++	ret = mtk_mdp_vpu_register(mdp->pdev);
++	if (ret < 0) {
++		dev_err(&mdp->pdev->dev,
++			"mdp_vpu register failed %d\n", ret);
++		goto err_load_vpu;
+ 	}
+ 
+ 	list_add(&ctx->list, &mdp->ctx_list);
+@@ -1142,7 +1213,8 @@ static int mtk_mdp_m2m_release(struct file *file)
+ 	v4l2_ctrl_handler_free(&ctx->ctrl_handler);
+ 	v4l2_fh_del(&ctx->fh, file);
+ 	v4l2_fh_exit(&ctx->fh);
+-	mtk_mdp_vpu_deinit(&ctx->vpu);
++	if (mtk_mdp_ctx_state_is_set(ctx, MTK_MDP_VPU_INIT))
++		mtk_mdp_vpu_deinit(&ctx->vpu);
+ 	mdp->ctx_num--;
+ 	list_del_init(&ctx->list);
+ 
+diff --git a/drivers/media/platform/mediatek/mdp/mtk_mdp_regs.c b/drivers/media/platform/mediatek/mdp/mtk_mdp_regs.c
+index ba476d50a..3fc4aa25a 100644
+--- a/drivers/media/platform/mediatek/mdp/mtk_mdp_regs.c
++++ b/drivers/media/platform/mediatek/mdp/mtk_mdp_regs.c
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include <linux/platform_device.h>
++#include <media/v4l2-common.h>
+ 
+ #include "mtk_mdp_core.h"
+ #include "mtk_mdp_regs.h"
+@@ -45,6 +46,45 @@ static int32_t mtk_mdp_map_color_format(int v4l2_format)
+ 	return MDP_COLOR_UNKNOWN;
+ }
+ 
++/*
++ * Size of colour plane @i of @frame. A format with one memory plane per
++ * colour plane uses the size negotiated for that memory plane. The colour
++ * planes of a single-plane format follow each other in the buffer, each one
++ * as large as its pitch times its number of lines.
++ */
++u32 mtk_mdp_frame_plane_size(const struct mtk_mdp_frame *frame, unsigned int i)
++{
++	const struct v4l2_format_info *info;
++	u32 pitch = frame->pitch[0];
++	u32 lines = frame->height;
++
++	if (frame->fmt->num_planes > 1)
++		return frame->payload[i];
++
++	info = v4l2_format_info(frame->fmt->pixelformat);
++	if (WARN_ON(!info))
++		return 0;
++
++	if (i > 0) {
++		pitch = pitch * info->bpp[i] / (info->bpp[0] * info->hdiv);
++		lines = DIV_ROUND_UP(lines, info->vdiv);
++	}
++
++	return pitch * lines;
++}
++
++/*
++ * The firmware derives the pitch of every colour plane from the width of the
++ * frame. Its w_stride input has always been 0, and what it would make of
++ * another value is not known. A frame whose lines are longer than its width
++ * is therefore described as a frame as wide as one line, of which only the
++ * crop rectangle is used.
++ */
++static u32 mtk_mdp_frame_pitch_width(const struct mtk_mdp_frame *frame)
++{
++	return frame->pitch[0] * 8 / frame->fmt->row_depth[0];
++}
++
+ void mtk_mdp_hw_set_input_addr(struct mtk_mdp_ctx *ctx,
+ 			       struct mtk_mdp_addr *addr)
+ {
+@@ -81,7 +121,7 @@ void mtk_mdp_hw_set_in_size(struct mtk_mdp_ctx *ctx)
+ 	/* Set input original size */
+ 	config->x = 0;
+ 	config->y = 0;
+-	config->w = frame->width;
++	config->w = mtk_mdp_frame_pitch_width(frame);
+ 	config->h = frame->height;
+ }
+ 
+@@ -98,7 +138,7 @@ void mtk_mdp_hw_set_in_image_format(struct mtk_mdp_ctx *ctx)
+ 	config->h_stride = 0; /* MDP will calculate it by color format. */
+ 
+ 	for (i = 0; i < src_buf->plane_num; i++)
+-		src_buf->plane_size[i] = frame->payload[i];
++		src_buf->plane_size[i] = mtk_mdp_frame_plane_size(frame, i);
+ }
+ 
+ void mtk_mdp_hw_set_out_size(struct mtk_mdp_ctx *ctx)
+@@ -112,7 +152,7 @@ void mtk_mdp_hw_set_out_size(struct mtk_mdp_ctx *ctx)
+ 	config->crop_h = frame->crop.height;
+ 	config->x = 0;
+ 	config->y = 0;
+-	config->w = frame->width;
++	config->w = mtk_mdp_frame_pitch_width(frame);
+ 	config->h = frame->height;
+ }
+ 
+@@ -128,7 +168,7 @@ void mtk_mdp_hw_set_out_image_format(struct mtk_mdp_ctx *ctx)
+ 	config->w_stride = 0; /* MDP will calculate it by color format. */
+ 	config->h_stride = 0; /* MDP will calculate it by color format. */
+ 	for (i = 0; i < dst_buf->plane_num; i++)
+-		dst_buf->plane_size[i] = frame->payload[i];
++		dst_buf->plane_size[i] = mtk_mdp_frame_plane_size(frame, i);
+ }
+ 
+ void mtk_mdp_hw_set_rotation(struct mtk_mdp_ctx *ctx)
+diff --git a/drivers/media/platform/mediatek/mdp/mtk_mdp_regs.h b/drivers/media/platform/mediatek/mdp/mtk_mdp_regs.h
+index 32cf202f2..b9736ef2b 100644
+--- a/drivers/media/platform/mediatek/mdp/mtk_mdp_regs.h
++++ b/drivers/media/platform/mediatek/mdp/mtk_mdp_regs.h
+@@ -7,7 +7,7 @@
+ #ifndef __MTK_MDP_REGS_H__
+ #define __MTK_MDP_REGS_H__
+ 
+-
++u32 mtk_mdp_frame_plane_size(const struct mtk_mdp_frame *frame, unsigned int i);
+ void mtk_mdp_hw_set_input_addr(struct mtk_mdp_ctx *ctx,
+ 			       struct mtk_mdp_addr *addr);
+ void mtk_mdp_hw_set_output_addr(struct mtk_mdp_ctx *ctx,
+diff --git a/drivers/media/platform/mediatek/mdp/mtk_mdp_vpu.c b/drivers/media/platform/mediatek/mdp/mtk_mdp_vpu.c
+index 378a1cba0..c920cba96 100644
+--- a/drivers/media/platform/mediatek/mdp/mtk_mdp_vpu.c
++++ b/drivers/media/platform/mediatek/mdp/mtk_mdp_vpu.c
+@@ -15,47 +15,64 @@ static inline struct mtk_mdp_ctx *vpu_to_ctx(struct mtk_mdp_vpu *vpu)
+ 	return container_of(vpu, struct mtk_mdp_ctx, vpu);
+ }
+ 
+-static void mtk_mdp_vpu_handle_init_ack(const struct mdp_ipi_comm_ack *msg)
++static void mtk_mdp_vpu_handle_init_ack(struct mtk_mdp_vpu *vpu,
++					const struct mdp_ipi_comm_ack *msg)
+ {
+-	struct mtk_mdp_vpu *vpu = (struct mtk_mdp_vpu *)
+-					(unsigned long)msg->ap_inst;
++	const size_t size = sizeof(struct mdp_process_vsi);
++	void *vsi, *last;
++
++	/*
++	 * mapping VPU address to kernel virtual address: the whole job
++	 * description must lie in one of the data memories of the VPU
++	 */
++	vsi = vpu_mapping_dm_addr(vpu->pdev, msg->vpu_inst_addr);
++	last = vpu_mapping_dm_addr(vpu->pdev, msg->vpu_inst_addr + size - 1);
++	if (IS_ERR_OR_NULL(vsi) || IS_ERR_OR_NULL(last) ||
++	    last != vsi + size - 1) {
++		vpu->vsi = NULL;
++		vpu->failure = -EINVAL;
++		return;
++	}
+ 
+-	/* mapping VPU address to kernel virtual address */
+-	vpu->vsi = (struct mdp_process_vsi *)
+-			vpu_mapping_dm_addr(vpu->pdev, msg->vpu_inst_addr);
++	vpu->vsi = vsi;
+ 	vpu->inst_addr = msg->vpu_inst_addr;
+ }
+ 
++/*
++ * Runs in interrupt context, and only while the sender of the message waits
++ * for its reply (the VPU driver drops late replies). The reply names the
++ * instance it is for; accept it only if that is the instance of the message
++ * in flight and the reply is the ack of that message.
++ */
+ static void mtk_mdp_vpu_ipi_handler(void *data, unsigned int len,
+ 				    void *priv)
+ {
+ 	const struct mdp_ipi_comm_ack *msg = data;
+-	unsigned int msg_id = msg->msg_id;
+-	struct mtk_mdp_vpu *vpu = (struct mtk_mdp_vpu *)
+-					(unsigned long)msg->ap_inst;
+-	struct mtk_mdp_ctx *ctx;
++	struct mtk_mdp_dev *mdp = priv;
++	struct mtk_mdp_vpu *vpu = mdp->ipi_vpu;
++
++	if (!vpu || msg->ap_inst != (unsigned long)vpu ||
++	    msg->msg_id != mdp->ipi_ack) {
++		dev_err_ratelimited(&mdp->pdev->dev,
++				    "unexpected VPU reply 0x%x for instance 0x%llx dropped\n",
++				    msg->msg_id, msg->ap_inst);
++		/*
++		 * The VPU driver takes it for the reply all the same: the
++		 * real one may still come, as the reply to the next message.
++		 */
++		WRITE_ONCE(mdp->ipi_bad_reply, true);
++		return;
++	}
+ 
+ 	vpu->failure = msg->status;
+-	if (!vpu->failure) {
+-		switch (msg_id) {
+-		case VPU_MDP_INIT_ACK:
+-			mtk_mdp_vpu_handle_init_ack(data);
+-			break;
+-		case VPU_MDP_DEINIT_ACK:
+-		case VPU_MDP_PROCESS_ACK:
+-			break;
+-		default:
+-			ctx = vpu_to_ctx(vpu);
+-			dev_err(&ctx->mdp_dev->pdev->dev,
+-				"handle unknown ipi msg:0x%x\n",
+-				msg_id);
+-			break;
+-		}
+-	} else {
+-		ctx = vpu_to_ctx(vpu);
+-		mtk_mdp_dbg(0, "[%d]:msg 0x%x, failure:%d", ctx->id,
+-			    msg_id, vpu->failure);
++	if (vpu->failure) {
++		mtk_mdp_dbg(0, "[%d]:msg 0x%x, failure:%d", vpu_to_ctx(vpu)->id,
++			    msg->msg_id, vpu->failure);
++		return;
+ 	}
++
++	if (msg->msg_id == VPU_MDP_INIT_ACK)
++		mtk_mdp_vpu_handle_init_ack(vpu, msg);
+ }
+ 
+ int mtk_mdp_vpu_register(struct platform_device *pdev)
+@@ -64,7 +81,7 @@ int mtk_mdp_vpu_register(struct platform_device *pdev)
+ 	int err;
+ 
+ 	err = vpu_ipi_register(mdp->vpu_dev, IPI_MDP,
+-			       mtk_mdp_vpu_ipi_handler, "mdp_vpu", NULL);
++			       mtk_mdp_vpu_ipi_handler, "mdp_vpu", mdp);
+ 	if (err)
+ 		dev_err(&mdp->pdev->dev,
+ 			"vpu_ipi_registration fail status=%d\n", err);
+@@ -72,10 +89,17 @@ int mtk_mdp_vpu_register(struct platform_device *pdev)
+ 	return err;
+ }
+ 
++/* the ack the firmware answers a message with */
++static u32 mtk_mdp_vpu_ack_id(u32 msg_id)
++{
++	return msg_id - AP_MDP_INIT + VPU_MDP_INIT_ACK;
++}
++
+ static int mtk_mdp_vpu_send_msg(void *msg, int len, struct mtk_mdp_vpu *vpu,
+ 				int id)
+ {
+ 	struct mtk_mdp_ctx *ctx = vpu_to_ctx(vpu);
++	struct mtk_mdp_dev *mdp = ctx->mdp_dev;
+ 	int err;
+ 
+ 	if (!vpu->pdev) {
+@@ -83,12 +107,20 @@ static int mtk_mdp_vpu_send_msg(void *msg, int len, struct mtk_mdp_vpu *vpu,
+ 		return -EINVAL;
+ 	}
+ 
+-	mutex_lock(&ctx->mdp_dev->vpulock);
++	mutex_lock(&mdp->vpulock);
++	/* only the matching reply clears this */
++	vpu->failure = -EIO;
++	mdp->ipi_vpu = vpu;
++	mdp->ipi_ack = mtk_mdp_vpu_ack_id(*(u32 *)msg);
++	mdp->ipi_bad_reply = false;
+ 	err = vpu_ipi_send(vpu->pdev, (enum ipi_id)id, msg, len);
++	mdp->ipi_vpu = NULL;
++	if (!err && READ_ONCE(mdp->ipi_bad_reply))
++		err = -EPROTO;
+ 	if (err)
+-		dev_err(&ctx->mdp_dev->pdev->dev,
++		dev_err(&mdp->pdev->dev,
+ 			"vpu_ipi_send fail status %d\n", err);
+-	mutex_unlock(&ctx->mdp_dev->vpulock);
++	mutex_unlock(&mdp->vpulock);
+ 
+ 	return err;
+ }
+diff --git a/drivers/media/platform/mediatek/vcodec/common/mtk_vcodec_fw_priv.h b/drivers/media/platform/mediatek/vcodec/common/mtk_vcodec_fw_priv.h
+index 99603accd..175a8f43a 100644
+--- a/drivers/media/platform/mediatek/vcodec/common/mtk_vcodec_fw_priv.h
++++ b/drivers/media/platform/mediatek/vcodec/common/mtk_vcodec_fw_priv.h
+@@ -14,6 +14,7 @@ struct mtk_vcodec_fw {
+ 	struct platform_device *pdev;
+ 	struct mtk_scp *scp;
+ 	enum mtk_vcodec_fw_use fw_use;
++	void *wdt_priv;
+ };
+ 
+ struct mtk_vcodec_fw_ops {
+diff --git a/drivers/media/platform/mediatek/vcodec/common/mtk_vcodec_fw_vpu.c b/drivers/media/platform/mediatek/vcodec/common/mtk_vcodec_fw_vpu.c
+index 281dba2ed..7a3730757 100644
+--- a/drivers/media/platform/mediatek/vcodec/common/mtk_vcodec_fw_vpu.c
++++ b/drivers/media/platform/mediatek/vcodec/common/mtk_vcodec_fw_vpu.c
+@@ -40,6 +40,7 @@ static int mtk_vcodec_vpu_ipi_send(struct mtk_vcodec_fw *fw, int id, void *buf,
+ 
+ static void mtk_vcodec_vpu_release(struct mtk_vcodec_fw *fw)
+ {
++	vpu_wdt_unreg_handler(fw->pdev, fw->wdt_priv);
+ 	put_device(&fw->pdev->dev);
+ }
+ 
+@@ -91,6 +92,7 @@ struct mtk_vcodec_fw *mtk_vcodec_fw_vpu_init(void *priv, enum mtk_vcodec_fw_use
+ 	struct platform_device *plat_dev;
+ 	struct mtk_vcodec_fw *fw;
+ 	enum rst_id rst_id;
++	int ret;
+ 
+ 	if (fw_use == ENCODER) {
+ 		struct mtk_vcodec_enc_dev *enc_dev = priv;
+@@ -114,12 +116,17 @@ struct mtk_vcodec_fw *mtk_vcodec_fw_vpu_init(void *priv, enum mtk_vcodec_fw_use
+ 	}
+ 
+ 	if (fw_use == DECODER)
+-		vpu_wdt_reg_handler(fw_pdev, mtk_vcodec_vpu_reset_dec_handler, priv, rst_id);
++		ret = vpu_wdt_reg_handler(fw_pdev, mtk_vcodec_vpu_reset_dec_handler, priv, rst_id);
+ 	else
+-		vpu_wdt_reg_handler(fw_pdev, mtk_vcodec_vpu_reset_enc_handler, priv, rst_id);
++		ret = vpu_wdt_reg_handler(fw_pdev, mtk_vcodec_vpu_reset_enc_handler, priv, rst_id);
++	if (ret) {
++		put_device(&fw_pdev->dev);
++		return ERR_PTR(ret);
++	}
+ 
+ 	fw = devm_kzalloc_obj(&plat_dev->dev, *fw);
+ 	if (!fw) {
++		vpu_wdt_unreg_handler(fw_pdev, priv);
+ 		put_device(&fw_pdev->dev);
+ 		return ERR_PTR(-ENOMEM);
+ 	}
+@@ -127,6 +134,7 @@ struct mtk_vcodec_fw *mtk_vcodec_fw_vpu_init(void *priv, enum mtk_vcodec_fw_use
+ 	fw->ops = &mtk_vcodec_vpu_msg;
+ 	fw->pdev = fw_pdev;
+ 	fw->fw_use = fw_use;
++	fw->wdt_priv = priv;
+ 
+ 	return fw;
+ }
+diff --git a/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec.c b/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec.c
+index bea67ba25..e3818ac1b 100644
+--- a/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec.c
++++ b/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec.c
+@@ -5,7 +5,6 @@
+  *         Tiffany Lin <tiffany.lin@mediatek.com>
+  */
+ 
+-#include <linux/sizes.h>
+ #include <media/v4l2-event.h>
+ #include <media/v4l2-mem2mem.h>
+ #include <media/videobuf2-dma-contig.h>
+@@ -90,6 +89,7 @@ static int stateful_decoder_cmd(struct file *file, void *priv, struct v4l2_decod
+ {
+ 	struct mtk_vcodec_dec_ctx *ctx = file_to_dec_ctx(file);
+ 	struct vb2_queue *src_vq, *dst_vq;
++	bool schedule = false;
+ 	int ret;
+ 
+ 	ret = stateful_try_decoder_cmd(file, priv, cmd);
+@@ -99,31 +99,58 @@ static int stateful_decoder_cmd(struct file *file, void *priv, struct v4l2_decod
+ 	mtk_v4l2_vdec_dbg(1, ctx, "decoder cmd=%u", cmd->cmd);
+ 	dst_vq = v4l2_m2m_get_vq(ctx->m2m_ctx,
+ 				V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
++
++	/* the worker ends a drain under ctx->lock: is_flushing and has_stopped */
++	mutex_lock(&ctx->lock);
++
++	/* START or STOP cannot be given while a drain is in progress */
++	if (ctx->is_flushing) {
++		ret = -EBUSY;
++		goto out_unlock;
++	}
++
+ 	switch (cmd->cmd) {
+ 	case V4L2_DEC_CMD_STOP:
+ 		src_vq = v4l2_m2m_get_vq(ctx->m2m_ctx,
+ 				V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
+ 		if (!vb2_is_streaming(src_vq)) {
+ 			mtk_v4l2_vdec_dbg(1, ctx, "Output stream is off. No need to flush.");
+-			return 0;
++			break;
+ 		}
+ 		if (!vb2_is_streaming(dst_vq)) {
+ 			mtk_v4l2_vdec_dbg(1, ctx, "Capture stream is off. No need to flush.");
+-			return 0;
++			break;
+ 		}
++		if (ctx->has_stopped)
++			break;
++		WRITE_ONCE(ctx->is_flushing, true);
+ 		v4l2_m2m_buf_queue(ctx->m2m_ctx, &ctx->empty_flush_buf.vb);
+-		v4l2_m2m_try_schedule(ctx->m2m_ctx);
++		schedule = true;
+ 		break;
+ 
+ 	case V4L2_DEC_CMD_START:
+ 		vb2_clear_last_buffer_dequeued(dst_vq);
++		if (ctx->has_stopped) {
++			WRITE_ONCE(ctx->has_stopped, false);
++			schedule = true;
++		}
+ 		break;
+ 
+ 	default:
+-		return -EINVAL;
++		ret = -EINVAL;
+ 	}
+ 
+-	return 0;
++out_unlock:
++	mutex_unlock(&ctx->lock);
++
++	if (schedule) {
++		/* OUTPUT buffers queued while stopped, before the stream header */
++		if (cmd->cmd == V4L2_DEC_CMD_START)
++			mtk_vdec_stateful_find_header(ctx);
++		v4l2_m2m_try_schedule(ctx->m2m_ctx);
++	}
++
++	return ret;
+ }
+ 
+ static int stateless_try_decoder_cmd(struct file *file, void *priv, struct v4l2_decoder_cmd *cmd)
+@@ -190,6 +217,8 @@ void mtk_vdec_lock(struct mtk_vcodec_dec_ctx *ctx)
+ void mtk_vcodec_dec_release(struct mtk_vcodec_dec_ctx *ctx)
+ {
+ 	vdec_if_deinit(ctx);
++	if (ctx->bs_copy.va)
++		mtk_vcodec_mem_free(ctx, &ctx->bs_copy);
+ 	ctx->state = MTK_STATE_FREE;
+ }
+ 
+@@ -383,11 +412,10 @@ static int vidioc_try_fmt_vid_out_mplane(struct file *file, void *priv,
+ 		fmt = mtk_vdec_find_format(f, dec_pdata);
+ 	}
+ 
+-	/* The client may leave the size of the bitstream buffers to us */
+-	if (pix_fmt_mp->plane_fmt[0].sizeimage == 0)
+-		pix_fmt_mp->plane_fmt[0].sizeimage =
+-			max_t(u32, SZ_1M,
+-			      pix_fmt_mp->width * pix_fmt_mp->height * 3 / 4);
++	if (pix_fmt_mp->plane_fmt[0].sizeimage == 0) {
++		mtk_v4l2_vdec_err(ctx, "sizeimage of output format must be given");
++		return -EINVAL;
++	}
+ 
+ 	return vidioc_try_fmt(ctx, f, fmt);
+ }
+@@ -405,13 +433,6 @@ static int vidioc_vdec_g_selection(struct file *file, void *priv,
+ 
+ 	switch (s->target) {
+ 	case V4L2_SEL_TGT_COMPOSE_DEFAULT:
+-		/*
+-		 * The visible rectangle (dev-decoder.rst), which for H.264 is
+-		 * the stream's cropping rectangle and not the picture size the
+-		 * firmware reports, which is a whole number of macroblocks.
+-		 */
+-		if (!vdec_if_get_param(ctx, GET_PARAM_CROP_INFO, &s->r))
+-			break;
+ 		s->r.left = 0;
+ 		s->r.top = 0;
+ 		s->r.width = ctx->picinfo.pic_w;
+@@ -759,6 +780,61 @@ static int vidioc_vdec_g_fmt(struct file *file, void *priv,
+ 	return 0;
+ }
+ 
++/**
++ * mtk_vdec_fb_begin_cpu_access - prepare a CAPTURE frame buffer for CPU access
++ * @fb: the frame buffer of a CAPTURE buffer
++ * @dir: DMA_FROM_DEVICE to read it, DMA_TO_DEVICE to write it
++ *
++ * Makes what the hardware wrote to the buffer visible through the kernel
++ * mappings in @fb, for a buffer that is not coherent (V4L2_MEMORY_FLAG_NON_COHERENT
++ * or a cached DMABUF). Must be followed by mtk_vdec_fb_end_cpu_access().
++ *
++ * Return: 0 on success, else the error of the first plane that failed.
++ */
++int mtk_vdec_fb_begin_cpu_access(struct vdec_fb *fb, enum dma_data_direction dir)
++{
++	struct mtk_video_dec_buf *buf =
++		container_of(fb, struct mtk_video_dec_buf, frame_buffer);
++	struct vb2_buffer *vb = &buf->m2m_buf.vb.vb2_buf;
++	unsigned int i;
++	int ret = 0, err;
++
++	for (i = 0; i < vb->num_planes; i++) {
++		err = vb2_dma_contig_plane_begin_cpu_access(vb, i, dir);
++		if (err && !ret)
++			ret = err;
++	}
++
++	return ret;
++}
++
++/**
++ * mtk_vdec_fb_end_cpu_access - end CPU access to a CAPTURE frame buffer
++ * @fb: the frame buffer of a CAPTURE buffer
++ * @dir: the direction given to mtk_vdec_fb_begin_cpu_access()
++ *
++ * Makes what the CPU wrote through the kernel mappings in @fb visible to the
++ * hardware and to userspace.
++ *
++ * Return: 0 on success, else the error of the first plane that failed.
++ */
++int mtk_vdec_fb_end_cpu_access(struct vdec_fb *fb, enum dma_data_direction dir)
++{
++	struct mtk_video_dec_buf *buf =
++		container_of(fb, struct mtk_video_dec_buf, frame_buffer);
++	struct vb2_buffer *vb = &buf->m2m_buf.vb.vb2_buf;
++	unsigned int i;
++	int ret = 0, err;
++
++	for (i = 0; i < vb->num_planes; i++) {
++		err = vb2_dma_contig_plane_end_cpu_access(vb, i, dir);
++		if (err && !ret)
++			ret = err;
++	}
++
++	return ret;
++}
++
+ int vb2ops_vdec_queue_setup(struct vb2_queue *vq, unsigned int *nbuffers,
+ 			    unsigned int *nplanes, unsigned int sizes[],
+ 			    struct device *alloc_devs[])
+@@ -869,6 +945,10 @@ int vb2ops_vdec_start_streaming(struct vb2_queue *q, unsigned int count)
+ {
+ 	struct mtk_vcodec_dec_ctx *ctx = vb2_get_drv_priv(q);
+ 
++	/* CAPTURE is set up for the current format */
++	if (!V4L2_TYPE_IS_OUTPUT(q->type))
++		ctx->res_chg_pending = false;
++
+ 	if (ctx->state == MTK_STATE_FLUSH)
+ 		ctx->state = MTK_STATE_HEADER;
+ 
+@@ -884,6 +964,38 @@ void vb2ops_vdec_stop_streaming(struct vb2_queue *q)
+ 	mtk_v4l2_vdec_dbg(3, ctx, "[%d] (%d) state=(%x) ctx->decoded_frame_cnt=%d",
+ 			  ctx->id, q->type, ctx->state, ctx->decoded_frame_cnt);
+ 
++	/*
++	 * STREAMOFF restarts a decoder stopped by a drain. It also ends a drain
++	 * in progress, except for a STREAMOFF of CAPTURE that acknowledges a
++	 * resolution change: the drain then goes on once CAPTURE streams
++	 * again, as the drain sequence of the stateful decoder interface asks.
++	 * For OUTPUT, the flush buffer goes with the other OUTPUT buffers below.
++	 */
++	if (!ctx->dev->vdec_pdata->uses_stateless_api) {
++		if (V4L2_TYPE_IS_OUTPUT(q->type)) {
++			if (ctx->has_stopped)
++				vb2_clear_last_buffer_dequeued(v4l2_m2m_get_dst_vq(ctx->m2m_ctx));
++			WRITE_ONCE(ctx->is_flushing, false);
++			ctx->out_sequence = 0;
++		} else {
++			if (ctx->is_flushing && !ctx->res_chg_pending) {
++				struct v4l2_m2m_buffer *b, *n;
++
++				v4l2_m2m_for_each_src_buf_safe(ctx->m2m_ctx, b, n) {
++					if (b == &ctx->empty_flush_buf) {
++						v4l2_m2m_src_buf_remove_by_buf(ctx->m2m_ctx,
++									       &b->vb);
++						break;
++					}
++				}
++				WRITE_ONCE(ctx->is_flushing, false);
++			}
++			ctx->res_chg_pending = false;
++			ctx->cap_sequence = 0;
++		}
++		WRITE_ONCE(ctx->has_stopped, false);
++	}
++
+ 	if (q->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
+ 		while ((src_buf = v4l2_m2m_src_buf_remove(ctx->m2m_ctx))) {
+ 			if (src_buf != &ctx->empty_flush_buf.vb) {
+@@ -900,8 +1012,6 @@ void vb2ops_vdec_stop_streaming(struct vb2_queue *q)
+ 		return;
+ 	}
+ 
+-	ctx->last_buf_pending = false;
+-
+ 	if (ctx->state >= MTK_STATE_HEADER) {
+ 
+ 		/* Until STREAMOFF is called on the CAPTURE queue
+@@ -952,6 +1062,22 @@ static int m2mops_vdec_job_ready(void *m2m_priv)
+ 	if (ctx->state == MTK_STATE_ABORT)
+ 		return 0;
+ 
++	/* stopped after a drain, until restarted */
++	if (READ_ONCE(ctx->has_stopped))
++		return 0;
++
++	/* a drain before the stream header was found: there is nothing to decode */
++	if (ctx->state == MTK_STATE_INIT &&
++	    v4l2_m2m_next_src_buf(ctx->m2m_ctx) == &ctx->empty_flush_buf.vb)
++		return 1;
++
++	/*
++	 * Not before the client has set up CAPTURE for a new format: the
++	 * buffers queued until then can be too small for it.
++	 */
++	if (ctx->res_chg_pending)
++		return 0;
++
+ 	if ((ctx->last_decoded_picinfo.pic_w != ctx->picinfo.pic_w) ||
+ 	    (ctx->last_decoded_picinfo.pic_h != ctx->picinfo.pic_h))
+ 		return 0;
+@@ -1043,6 +1169,11 @@ int mtk_vcodec_dec_queue_init(void *priv, struct vb2_queue *src_vq,
+ 	dst_vq->lock		= &ctx->dev->dev_mutex;
+ 	dst_vq->dev             = &ctx->dev->plat_dev->dev;
+ 	dst_vq->allow_cache_hints = 1;
++	/*
++	 * The hardware reads reference frames from CAPTURE buffers, and the
++	 * MT8173 VP9 decoder copies frames between them with the CPU.
++	 */
++	dst_vq->bidirectional = !ctx->dev->vdec_pdata->uses_stateless_api;
+ 
+ 	ret = vb2_queue_init(dst_vq);
+ 	if (ret)
+diff --git a/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec.h b/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec.h
+index 1af075fc0..00dc5fcd3 100644
+--- a/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec.h
++++ b/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec.h
+@@ -64,6 +64,10 @@ struct mtk_video_dec_buf {
+ 	};
+ };
+ 
++void mtk_vdec_stateful_find_header(struct mtk_vcodec_dec_ctx *ctx);
++int mtk_vdec_fb_begin_cpu_access(struct vdec_fb *fb, enum dma_data_direction dir);
++int mtk_vdec_fb_end_cpu_access(struct vdec_fb *fb, enum dma_data_direction dir);
++
+ extern const struct v4l2_ioctl_ops mtk_vdec_ioctl_ops;
+ extern const struct v4l2_m2m_ops mtk_vdec_m2m_ops;
+ extern const struct media_device_ops mtk_vcodec_media_ops;
+diff --git a/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec_drv.h b/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec_drv.h
+index 5c30a96c1..661a1ad4e 100644
+--- a/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec_drv.h
++++ b/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec_drv.h
+@@ -170,8 +170,13 @@ struct mtk_vcodec_dec_request {
+  * @empty_flush_buf: a fake size-0 capture buffer that indicates flush. Used
+  *		     for stateful decoder.
+  * @is_flushing: set to true if flushing is in progress.
+- * @last_buf_pending: return the next CAPTURE buffer queued as the LAST one
+- *                    (a resolution change found no buffer to flag).
++ * @has_stopped: set when a drain has completed: the decoder takes, but does
++ *		 not decode, new OUTPUT buffers until it is restarted. Used for
++ *		 the stateful decoder.
++ * @res_chg_pending: a resolution change has been signalled and CAPTURE not set
++ *		     up again yet. Used for the stateful decoder.
++ * @bs_copy: copy of a bitstream that data_offset moves off the alignment the
++ *	     decoders need. Used for the stateful decoder.
+  *
+  * @current_codec: current set input codec, in V4L2 pixel format
+  * @capture_fourcc: capture queue type in V4L2 pixel format
+@@ -182,6 +187,8 @@ struct mtk_vcodec_dec_request {
+  * @xfer_func: enum v4l2_xfer_func, colorspace transfer function
+  *
+  * @decoded_frame_cnt: number of decoded frames
++ * @out_sequence: sequence number of the next OUTPUT buffer to be returned
++ * @cap_sequence: sequence number of the next CAPTURE buffer to be returned
+  * @lock: protect variables accessed by V4L2 threads and worker thread such as
+  *	  mtk_video_dec_buf.
+  * @hw_id: hardware index used to identify different hardware.
+@@ -218,7 +225,9 @@ struct mtk_vcodec_dec_ctx {
+ 	struct vdec_pic_info last_decoded_picinfo;
+ 	struct v4l2_m2m_buffer empty_flush_buf;
+ 	bool is_flushing;
+-	bool last_buf_pending;
++	bool has_stopped;
++	bool res_chg_pending;
++	struct mtk_vcodec_mem bs_copy;
+ 
+ 	u32 current_codec;
+ 	u32 capture_fourcc;
+@@ -229,6 +238,8 @@ struct mtk_vcodec_dec_ctx {
+ 	enum v4l2_xfer_func xfer_func;
+ 
+ 	int decoded_frame_cnt;
++	u32 out_sequence;
++	u32 cap_sequence;
+ 	struct mutex lock;
+ 	int hw_id;
+ 
+diff --git a/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec_stateful.c b/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec_stateful.c
+index 6cff75cd9..0850dc44b 100644
+--- a/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec_stateful.c
++++ b/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec_stateful.c
+@@ -80,6 +80,7 @@ static struct vb2_buffer *get_display_buffer(struct mtk_vcodec_dec_ctx *ctx)
+ 				  ctx->id, disp_frame_buffer->status,
+ 				  vb->vb2_buf.index, dstbuf->queued_in_vb2);
+ 
++		vb->sequence = ctx->cap_sequence++;
+ 		v4l2_m2m_buf_done(vb, VB2_BUF_STATE_DONE);
+ 		ctx->decoded_frame_cnt++;
+ 	}
+@@ -190,50 +191,86 @@ static void mtk_vdec_queue_res_chg_event(struct mtk_vcodec_dec_ctx *ctx)
+ 	};
+ 
+ 	mtk_v4l2_vdec_dbg(1, ctx, "[%d]", ctx->id);
++	ctx->res_chg_pending = true;
+ 	v4l2_event_queue_fh(&ctx->fh, &ev_src_ch);
+ }
+ 
+-static int mtk_vdec_flush_decoder(struct mtk_vcodec_dec_ctx *ctx)
++/*
++ * The bitstream in an OUTPUT buffer, which starts data_offset bytes into the
++ * plane. The decoders take a bitstream at a 64-byte aligned address only (see
++ * vdec_if_decode()), so one that data_offset moves off that alignment is
++ * copied to the start of a buffer of the driver's, with room after it for the
++ * read-ahead of the bitstream reader (MTK_VDEC_BS_TAIL). So is one that ends
++ * closer than that to the end of its plane, where the next IOVA page need not
++ * be mapped.
++ *
++ * The decoders also read the bitstream with the CPU (H.264 NAL units, VP8 and
++ * VP9 frame headers, the VP9 super frame index), and the copy is made with
++ * it: the CPU access to the plane is begun here and ended by
++ * mtk_vdec_put_bs(), after the decoder is done with the bitstream, so that an
++ * imported DMABUF whose exporter caches it is read as its writer left it.
++ */
++static int mtk_vdec_get_bs(struct mtk_vcodec_dec_ctx *ctx,
++			   struct vb2_v4l2_buffer *src_buf,
++			   struct mtk_vcodec_mem *bs)
+ {
+-	bool res_chg;
++	struct vb2_plane *plane = &src_buf->vb2_buf.planes[0];
++	struct mtk_vcodec_mem *copy = &ctx->bs_copy;
+ 	int ret;
+ 
+-	ret = vdec_if_decode(ctx, NULL, NULL, &res_chg);
++	bs->va = vb2_plane_vaddr(&src_buf->vb2_buf, 0);
++	if (!bs->va)
++		return -EFAULT;
++	ret = vb2_dma_contig_plane_begin_cpu_access(&src_buf->vb2_buf, 0,
++						    DMA_FROM_DEVICE);
+ 	if (ret)
+-		mtk_v4l2_vdec_err(ctx, "DecodeFinal failed, ret=%d", ret);
++		return ret;
++	bs->va += plane->data_offset;
++	bs->dma_addr = vb2_dma_contig_plane_dma_addr(&src_buf->vb2_buf, 0) +
++		       plane->data_offset;
++	bs->size = plane->bytesused - plane->data_offset;
++
++	if (IS_ALIGNED(bs->dma_addr, 64) &&
++	    plane->length - plane->bytesused >= MTK_VDEC_BS_TAIL)
++		return 0;
+ 
+-	clean_display_buffer(ctx);
+-	clean_free_buffer(ctx);
++	if (copy->size < bs->size + MTK_VDEC_BS_TAIL) {
++		if (copy->va)
++			mtk_vcodec_mem_free(ctx, copy);
++		copy->size = ALIGN(bs->size + MTK_VDEC_BS_TAIL, SZ_64K);
++		if (mtk_vcodec_mem_alloc(ctx, copy)) {
++			copy->size = 0;
++			vb2_dma_contig_plane_end_cpu_access(&src_buf->vb2_buf, 0,
++							    DMA_FROM_DEVICE);
++			return -ENOMEM;
++		}
++	}
++	memcpy(copy->va, bs->va, bs->size);
++	bs->va = copy->va;
++	bs->dma_addr = copy->dma_addr;
+ 
+ 	return 0;
+ }
+ 
+-/*
+- * Return an empty CAPTURE buffer flagged LAST: the end of the frames decoded
+- * before a resolution change. Without it a client following
+- * dev-decoder.rst waits for it forever and never reallocates.
+- */
+-static void mtk_vdec_return_last_buf(struct mtk_vcodec_dec_ctx *ctx)
++/* ends the CPU access to the bitstream begun by mtk_vdec_get_bs() */
++static void mtk_vdec_put_bs(struct vb2_v4l2_buffer *src_buf)
+ {
+-	struct vb2_v4l2_buffer *dst_buf;
+-	struct mtk_video_dec_buf *dst_buf_info;
+-	unsigned int i;
++	vb2_dma_contig_plane_end_cpu_access(&src_buf->vb2_buf, 0, DMA_FROM_DEVICE);
++}
+ 
+-	dst_buf = v4l2_m2m_dst_buf_remove(ctx->m2m_ctx);
+-	if (!dst_buf) {
+-		ctx->last_buf_pending = true;
+-		return;
+-	}
++static int mtk_vdec_flush_decoder(struct mtk_vcodec_dec_ctx *ctx)
++{
++	bool res_chg;
++	int ret;
+ 
+-	dst_buf_info = container_of(dst_buf, struct mtk_video_dec_buf, m2m_buf.vb);
+-	mutex_lock(&ctx->lock);
+-	dst_buf_info->used = false;
+-	mutex_unlock(&ctx->lock);
++	ret = vdec_if_decode(ctx, NULL, NULL, &res_chg);
++	if (ret)
++		mtk_v4l2_vdec_err(ctx, "DecodeFinal failed, ret=%d", ret);
+ 
+-	for (i = 0; i < dst_buf->vb2_buf.num_planes; i++)
+-		vb2_set_plane_payload(&dst_buf->vb2_buf, i, 0);
+-	dst_buf->flags |= V4L2_BUF_FLAG_LAST;
+-	v4l2_m2m_buf_done(dst_buf, VB2_BUF_STATE_DONE);
++	clean_display_buffer(ctx);
++	clean_free_buffer(ctx);
++
++	return 0;
+ }
+ 
+ static void mtk_vdec_update_fmt(struct mtk_vcodec_dec_ctx *ctx,
+@@ -281,10 +318,6 @@ static int mtk_vdec_pic_info_update(struct mtk_vcodec_dec_ctx *ctx)
+ 	    ctx->picinfo.cap_fourcc != 0)
+ 		mtk_vdec_update_fmt(ctx, ctx->picinfo.cap_fourcc);
+ 
+-	if (ctx->last_decoded_picinfo.pic_w == ctx->picinfo.pic_w ||
+-	    ctx->last_decoded_picinfo.pic_h == ctx->picinfo.pic_h)
+-		return 0;
+-
+ 	mtk_v4l2_vdec_dbg(1, ctx, "[%d]-> new(%d,%d), old(%d,%d), real(%d,%d)", ctx->id,
+ 			  ctx->last_decoded_picinfo.pic_w,
+ 			  ctx->last_decoded_picinfo.pic_h, ctx->picinfo.pic_w,
+@@ -302,6 +335,10 @@ static int mtk_vdec_pic_info_update(struct mtk_vcodec_dec_ctx *ctx)
+ 
+ static void mtk_vdec_worker(struct work_struct *work)
+ {
++	static const struct v4l2_event ev_eos = {
++		.type = V4L2_EVENT_EOS,
++	};
++
+ 	struct mtk_vcodec_dec_ctx *ctx =
+ 		container_of(work, struct mtk_vcodec_dec_ctx, decode_work);
+ 	struct mtk_vcodec_dec_dev *dev = ctx->dev;
+@@ -357,13 +394,28 @@ static void mtk_vdec_worker(struct work_struct *work)
+ 		dst_buf_info->used = false;
+ 		mutex_unlock(&ctx->lock);
+ 
+-		vdec_if_decode(ctx, NULL, NULL, &res_chg);
+-		clean_display_buffer(ctx);
++		/* before the stream header there is nothing to flush */
++		if (ctx->state >= MTK_STATE_HEADER) {
++			vdec_if_decode(ctx, NULL, NULL, &res_chg);
++			clean_display_buffer(ctx);
++		}
+ 		vb2_set_plane_payload(&dst_buf->vb2_buf, 0, 0);
+ 		if (ctx->q_data[MTK_Q_DATA_DST].fmt->num_planes == 2)
+ 			vb2_set_plane_payload(&dst_buf->vb2_buf, 1, 0);
+ 		dst_buf->flags |= V4L2_BUF_FLAG_LAST;
++		/*
++		 * The drain is complete: OUTPUT buffers queued from now on are
++		 * not decoded until the decoder is restarted. Both change under
++		 * ctx->lock, so that a DECODER_CMD sees either the drain or the
++		 * stopped decoder.
++		 */
++		mutex_lock(&ctx->lock);
++		WRITE_ONCE(ctx->has_stopped, true);
++		WRITE_ONCE(ctx->is_flushing, false);
++		mutex_unlock(&ctx->lock);
++		dst_buf->sequence = ctx->cap_sequence++;
+ 		v4l2_m2m_buf_done(dst_buf, VB2_BUF_STATE_DONE);
++		v4l2_event_queue_fh(&ctx->fh, &ev_eos);
+ 		clean_free_buffer(ctx);
+ 		v4l2_m2m_job_finish(dev->m2m_dev_dec, ctx->m2m_ctx);
+ 		return;
+@@ -372,10 +424,7 @@ static void mtk_vdec_worker(struct work_struct *work)
+ 	src_buf_info =
+ 		container_of(src_buf, struct mtk_video_dec_buf, m2m_buf.vb);
+ 
+-	buf.va = vb2_plane_vaddr(&src_buf->vb2_buf, 0);
+-	buf.dma_addr = vb2_dma_contig_plane_dma_addr(&src_buf->vb2_buf, 0);
+-	buf.size = (size_t)src_buf->vb2_buf.planes[0].bytesused;
+-	if (!buf.va) {
++	if (mtk_vdec_get_bs(ctx, src_buf, &buf)) {
+ 		v4l2_m2m_job_finish(dev->m2m_dev_dec, ctx->m2m_ctx);
+ 		mtk_v4l2_vdec_err(ctx, "[%d] id=%d src_addr is NULL!!", ctx->id,
+ 				  src_buf->vb2_buf.index);
+@@ -391,6 +440,7 @@ static void mtk_vdec_worker(struct work_struct *work)
+ 	src_buf_info->used = true;
+ 
+ 	ret = vdec_if_decode(ctx, &buf, pfb, &res_chg);
++	mtk_vdec_put_bs(src_buf);
+ 
+ 	if (ret) {
+ 		mtk_v4l2_vdec_err(ctx,
+@@ -403,6 +453,7 @@ static void mtk_vdec_worker(struct work_struct *work)
+ 			src_buf_info->error = true;
+ 			mutex_unlock(&ctx->lock);
+ 		}
++		src_buf->sequence = ctx->out_sequence++;
+ 		v4l2_m2m_buf_done(src_buf, VB2_BUF_STATE_ERROR);
+ 	} else if (!res_chg) {
+ 		/*
+@@ -410,6 +461,7 @@ static void mtk_vdec_worker(struct work_struct *work)
+ 		 * when decode success without resolution change
+ 		 */
+ 		src_buf = v4l2_m2m_src_buf_remove(ctx->m2m_ctx);
++		src_buf->sequence = ctx->out_sequence++;
+ 		v4l2_m2m_buf_done(src_buf, VB2_BUF_STATE_DONE);
+ 	}
+ 
+@@ -431,26 +483,114 @@ static void mtk_vdec_worker(struct work_struct *work)
+ 		 * before the resolution change point ready to be
+ 		 * dequeued on the CAPTURE queue, the driver sends a
+ 		 * V4L2_EVENT_SOURCE_CHANGE event for source change
+-		 * type V4L2_EVENT_SRC_CH_RESOLUTION, then returns the
+-		 * LAST buffer, so a client that sees LAST finds the
+-		 * event already queued.
++		 * type V4L2_EVENT_SRC_CH_RESOLUTION
+ 		 */
+ 		mtk_vdec_queue_res_chg_event(ctx);
+-		mtk_vdec_return_last_buf(ctx);
+ 	}
+ 	v4l2_m2m_job_finish(dev->m2m_dev_dec, ctx->m2m_ctx);
+ }
+ 
+-static void vb2ops_vdec_stateful_buf_queue(struct vb2_buffer *vb)
++/**
++ * mtk_vdec_stateful_find_header - look for the stream header
++ * @ctx: the decoder context, before the stream header was found (MTK_STATE_INIT)
++ *
++ * Parses the OUTPUT buffers at the head of the queue: those without a stream
++ * header are returned, the first one with it stays queued to be decoded, and
++ * the resolution change is signalled. Buffers queued during a drain or while
++ * the decoder is stopped after one wait for the restart.
++ */
++void mtk_vdec_stateful_find_header(struct mtk_vcodec_dec_ctx *ctx)
+ {
+ 	struct vb2_v4l2_buffer *src_buf;
+ 	struct mtk_vcodec_mem src_mem;
+ 	bool res_chg = false;
+ 	int ret;
+ 	unsigned int dpbsize = 1, i;
++	struct mtk_q_data *dst_q_data;
++
++	while (ctx->state == MTK_STATE_INIT && !READ_ONCE(ctx->has_stopped)) {
++		src_buf = v4l2_m2m_next_src_buf(ctx->m2m_ctx);
++		if (!src_buf || src_buf == &ctx->empty_flush_buf.vb)
++			return;
++
++		ret = mtk_vdec_get_bs(ctx, src_buf, &src_mem);
++		if (ret) {
++			mtk_v4l2_vdec_err(ctx, "[%d] id=%d no bitstream: %d", ctx->id,
++					  src_buf->vb2_buf.index, ret);
++			src_buf = v4l2_m2m_src_buf_remove(ctx->m2m_ctx);
++			src_buf->sequence = ctx->out_sequence++;
++			v4l2_m2m_buf_done(src_buf, VB2_BUF_STATE_ERROR);
++			continue;
++		}
++		mtk_v4l2_vdec_dbg(2, ctx, "[%d] buf id=%d va=%p dma=%pad size=%zx", ctx->id,
++				  src_buf->vb2_buf.index, src_mem.va, &src_mem.dma_addr,
++				  src_mem.size);
++
++		ret = vdec_if_decode(ctx, &src_mem, NULL, &res_chg);
++		mtk_vdec_put_bs(src_buf);
++		if (ret || !res_chg) {
++			/*
++			 * fb == NULL means to parse SPS/PPS header or
++			 * resolution info in src_mem. Decode can fail
++			 * if there is no SPS header or picture info
++			 * in bs
++			 */
++
++			src_buf = v4l2_m2m_src_buf_remove(ctx->m2m_ctx);
++			src_buf->sequence = ctx->out_sequence++;
++			if (ret == -EIO) {
++				mtk_v4l2_vdec_err(ctx,
++						  "[%d] Unrecoverable error in vdec_if_decode.",
++						  ctx->id);
++				ctx->state = MTK_STATE_ABORT;
++				v4l2_m2m_buf_done(src_buf, VB2_BUF_STATE_ERROR);
++			} else {
++				v4l2_m2m_buf_done(src_buf, VB2_BUF_STATE_DONE);
++			}
++			mtk_v4l2_vdec_dbg(ret ? 0 : 1, ctx,
++					  "[%d] decode() src_buf=%d, size=%zu, fail=%d, res_chg=%d",
++					  ctx->id, src_buf->vb2_buf.index, src_mem.size, ret,
++					  res_chg);
++			continue;
++		}
++
++		if (vdec_if_get_param(ctx, GET_PARAM_PIC_INFO, &ctx->picinfo)) {
++			mtk_v4l2_vdec_err(ctx,
++					  "[%d]Error!! Cannot get param : GET_PARAM_PICTURE_INFO ERR",
++					  ctx->id);
++			return;
++		}
++
++		ctx->last_decoded_picinfo = ctx->picinfo;
++		dst_q_data = &ctx->q_data[MTK_Q_DATA_DST];
++		for (i = 0; i < dst_q_data->fmt->num_planes; i++) {
++			dst_q_data->sizeimage[i] = ctx->picinfo.fb_sz[i];
++			dst_q_data->bytesperline[i] = ctx->picinfo.buf_w;
++		}
++
++		mtk_v4l2_vdec_dbg(2, ctx,
++				  "[%d] init OK wxh=%dx%d pic wxh=%dx%d sz[0]=0x%x sz[1]=0x%x",
++				  ctx->id, ctx->picinfo.buf_w, ctx->picinfo.buf_h,
++				  ctx->picinfo.pic_w, ctx->picinfo.pic_h,
++				  dst_q_data->sizeimage[0], dst_q_data->sizeimage[1]);
++
++		ret = vdec_if_get_param(ctx, GET_PARAM_DPB_SIZE, &dpbsize);
++		if (dpbsize == 0)
++			mtk_v4l2_vdec_err(ctx, "[%d] GET_PARAM_DPB_SIZE fail=%d", ctx->id, ret);
++
++		ctx->dpb_size = dpbsize;
++		ctx->state = MTK_STATE_HEADER;
++		mtk_v4l2_vdec_dbg(1, ctx, "[%d] dpbsize=%d", ctx->id, ctx->dpb_size);
++
++		mtk_vdec_queue_res_chg_event(ctx);
++		return;
++	}
++}
++
++static void vb2ops_vdec_stateful_buf_queue(struct vb2_buffer *vb)
++{
+ 	struct mtk_vcodec_dec_ctx *ctx = vb2_get_drv_priv(vb->vb2_queue);
+ 	struct vb2_v4l2_buffer *vb2_v4l2;
+-	struct mtk_q_data *dst_q_data;
+ 
+ 	mtk_v4l2_vdec_dbg(3, ctx, "[%d] (%d) id=%d, vb=%p", ctx->id,
+ 			  vb->vb2_queue->type, vb->index, vb);
+@@ -464,17 +604,6 @@ static void vb2ops_vdec_stateful_buf_queue(struct vb2_buffer *vb)
+ 		buf = container_of(vb2_v4l2, struct mtk_video_dec_buf,
+ 				   m2m_buf.vb);
+ 		mutex_lock(&ctx->lock);
+-		if (ctx->last_buf_pending && !buf->used) {
+-			unsigned int i;
+-
+-			ctx->last_buf_pending = false;
+-			mutex_unlock(&ctx->lock);
+-			for (i = 0; i < vb->num_planes; i++)
+-				vb2_set_plane_payload(vb, i, 0);
+-			vb2_v4l2->flags |= V4L2_BUF_FLAG_LAST;
+-			vb2_buffer_done(vb, VB2_BUF_STATE_DONE);
+-			return;
+-		}
+ 		if (!buf->used) {
+ 			v4l2_m2m_buf_queue(ctx->m2m_ctx, vb2_v4l2);
+ 			buf->queued_in_vb2 = true;
+@@ -494,75 +623,7 @@ static void vb2ops_vdec_stateful_buf_queue(struct vb2_buffer *vb)
+ 		return;
+ 	}
+ 
+-	src_buf = v4l2_m2m_next_src_buf(ctx->m2m_ctx);
+-	if (!src_buf) {
+-		mtk_v4l2_vdec_err(ctx, "No src buffer");
+-		return;
+-	}
+-
+-	if (src_buf == &ctx->empty_flush_buf.vb) {
+-		/* This shouldn't happen. Just in case. */
+-		mtk_v4l2_vdec_err(ctx, "Invalid flush buffer.");
+-		v4l2_m2m_src_buf_remove(ctx->m2m_ctx);
+-		return;
+-	}
+-
+-	src_mem.va = vb2_plane_vaddr(&src_buf->vb2_buf, 0);
+-	src_mem.dma_addr = vb2_dma_contig_plane_dma_addr(&src_buf->vb2_buf, 0);
+-	src_mem.size = (size_t)src_buf->vb2_buf.planes[0].bytesused;
+-	mtk_v4l2_vdec_dbg(2, ctx, "[%d] buf id=%d va=%p dma=%pad size=%zx", ctx->id,
+-			  src_buf->vb2_buf.index, src_mem.va, &src_mem.dma_addr, src_mem.size);
+-
+-	ret = vdec_if_decode(ctx, &src_mem, NULL, &res_chg);
+-	if (ret || !res_chg) {
+-		/*
+-		 * fb == NULL means to parse SPS/PPS header or
+-		 * resolution info in src_mem. Decode can fail
+-		 * if there is no SPS header or picture info
+-		 * in bs
+-		 */
+-
+-		src_buf = v4l2_m2m_src_buf_remove(ctx->m2m_ctx);
+-		if (ret == -EIO) {
+-			mtk_v4l2_vdec_err(ctx, "[%d] Unrecoverable error in vdec_if_decode.",
+-					  ctx->id);
+-			ctx->state = MTK_STATE_ABORT;
+-			v4l2_m2m_buf_done(src_buf, VB2_BUF_STATE_ERROR);
+-		} else {
+-			v4l2_m2m_buf_done(src_buf, VB2_BUF_STATE_DONE);
+-		}
+-		mtk_v4l2_vdec_dbg(ret ? 0 : 1, ctx,
+-				  "[%d] decode() src_buf=%d, size=%zu, fail=%d, res_chg=%d",
+-				  ctx->id, src_buf->vb2_buf.index, src_mem.size, ret, res_chg);
+-		return;
+-	}
+-
+-	if (vdec_if_get_param(ctx, GET_PARAM_PIC_INFO, &ctx->picinfo)) {
+-		mtk_v4l2_vdec_err(ctx, "[%d]Error!! Cannot get param : GET_PARAM_PICTURE_INFO ERR",
+-				  ctx->id);
+-		return;
+-	}
+-
+-	ctx->last_decoded_picinfo = ctx->picinfo;
+-	dst_q_data = &ctx->q_data[MTK_Q_DATA_DST];
+-	for (i = 0; i < dst_q_data->fmt->num_planes; i++) {
+-		dst_q_data->sizeimage[i] = ctx->picinfo.fb_sz[i];
+-		dst_q_data->bytesperline[i] = ctx->picinfo.buf_w;
+-	}
+-
+-	mtk_v4l2_vdec_dbg(2, ctx, "[%d] init OK wxh=%dx%d pic wxh=%dx%d sz[0]=0x%x sz[1]=0x%x",
+-			  ctx->id, ctx->picinfo.buf_w, ctx->picinfo.buf_h, ctx->picinfo.pic_w,
+-			  ctx->picinfo.pic_h, dst_q_data->sizeimage[0], dst_q_data->sizeimage[1]);
+-
+-	ret = vdec_if_get_param(ctx, GET_PARAM_DPB_SIZE, &dpbsize);
+-	if (dpbsize == 0)
+-		mtk_v4l2_vdec_err(ctx, "[%d] GET_PARAM_DPB_SIZE fail=%d", ctx->id, ret);
+-
+-	ctx->dpb_size = dpbsize;
+-	ctx->state = MTK_STATE_HEADER;
+-	mtk_v4l2_vdec_dbg(1, ctx, "[%d] dpbsize=%d", ctx->id, ctx->dpb_size);
+-
+-	mtk_vdec_queue_res_chg_event(ctx);
++	mtk_vdec_stateful_find_header(ctx);
+ }
+ 
+ static int mtk_vdec_g_v_ctrl(struct v4l2_ctrl *ctrl)
+diff --git a/drivers/media/platform/mediatek/vcodec/decoder/vdec/vdec_h264_if.c b/drivers/media/platform/mediatek/vcodec/decoder/vdec/vdec_h264_if.c
+index b95678645..6d898179e 100644
+--- a/drivers/media/platform/mediatek/vcodec/decoder/vdec/vdec_h264_if.c
++++ b/drivers/media/platform/mediatek/vcodec/decoder/vdec/vdec_h264_if.c
+@@ -5,7 +5,6 @@
+  */
+ 
+ #include <linux/module.h>
+-#include <linux/sizes.h>
+ #include <linux/slab.h>
+ 
+ #include "../vdec_drv_if.h"
+@@ -16,12 +15,32 @@
+ 
+ #define NAL_NON_IDR_SLICE			0x01
+ #define NAL_IDR_SLICE				0x05
++#define NAL_H264_SEI				0x06
+ #define NAL_H264_SPS				0x07
+ #define NAL_H264_PPS				0x08
++#define NAL_H264_AUD				0x09
++#define NAL_H264_END_OF_SEQ			0x0a
++#define NAL_H264_END_OF_STREAM			0x0b
++#define NAL_H264_SUBSET_SPS			0x0f
+ #define NAL_TYPE(value)				((value) & 0x1F)
+ 
++/* slice_type modulo 5 */
++#define H264_SLICE_B				1
++#define H264_SLICE_I				2
++#define H264_SLICE_SI				4
++
+ #define BUF_PREDICTION_SZ			(32 * 1024)
+ 
++/* the decoder reads the bitstream from a 16-byte aligned address */
++#define H264_BS_ALIGN				16
++/*
++ * Room after a bitstream copied into a buffer of the driver's: the bitstream
++ * reader (VLD) reads past the end of the NAL unit it is given. A slice copied
++ * with 48 bytes left in its 64 KiB-rounded buffer made it fault on the first
++ * byte of the next page (larb1 port 3, VLD) when that page was not mapped.
++ */
++#define H264_BS_TAIL				MTK_VDEC_BS_TAIL
++
+ #define MB_UNIT_LEN				16
+ 
+ /* motion vector size (bytes) for every macro block */
+@@ -123,16 +142,23 @@ struct vdec_h264_vsi {
+  * @mv_buf   : HW working motion vector buffer
+  * @vpu      : VPU instance
+  * @vsi      : VPU shared information
++ * @bs_copy  : aligned copy of a NAL unit that is not aligned in the bitstream
++ *	       buffer, or of the slices of a picture with other NAL units
++ *	       between them
++ * @need_key : skip pictures up to an IDR or I picture (after a flush)
++ * @skip_b   : skip B pictures up to the next P or I picture (after an I
++ *	       picture that ended a skip)
+  */
+ struct vdec_h264_inst {
+ 	unsigned int num_nalu;
+ 	struct mtk_vcodec_dec_ctx *ctx;
+ 	struct mtk_vcodec_mem pred_buf;
+-	struct mtk_vcodec_mem param_buf;
+-	struct mtk_vcodec_mem slice_buf;
+ 	struct mtk_vcodec_mem mv_buf[H264_MAX_FB_NUM];
+ 	struct vdec_vpu_inst vpu;
+ 	struct vdec_h264_vsi *vsi;
++	struct mtk_vcodec_mem bs_copy;
++	bool need_key;
++	bool skip_b;
+ };
+ 
+ static unsigned int get_mv_buf_size(unsigned int width, unsigned int height)
+@@ -290,6 +316,7 @@ static int vdec_h264_init(struct mtk_vcodec_dec_ctx *ctx)
+ 	}
+ 
+ 	inst->vsi = (struct vdec_h264_vsi *)inst->vpu.vsi;
++	inst->need_key = true;
+ 	err = allocate_prediction_buf(inst);
+ 	if (err)
+ 		goto error_deinit;
+@@ -313,83 +340,145 @@ static void vdec_h264_deinit(void *h_vdec)
+ 
+ 	vpu_dec_deinit(&inst->vpu);
+ 	free_prediction_buf(inst);
+-	if (inst->param_buf.va)
+-		mtk_vcodec_mem_free(inst->ctx, &inst->param_buf);
+-	if (inst->slice_buf.va)
+-		mtk_vcodec_mem_free(inst->ctx, &inst->slice_buf);
+ 	free_mv_buf(inst);
++	if (inst->bs_copy.va)
++		mtk_vcodec_mem_free(inst->ctx, &inst->bs_copy);
+ 
+ 	kfree(inst);
+ }
+ 
+-static int find_start_code(unsigned char *data, unsigned int data_sz)
++/**
++ * struct h264_nal - one NAL unit of an Annex B byte stream
++ * @start : offset of its three byte start code prefix
++ * @end   : offset just past its last byte (trailing zero bytes excluded)
++ * @hdr   : its first byte (forbidden_zero_bit, nal_ref_idc, nal_unit_type)
++ */
++struct h264_nal {
++	size_t start;
++	size_t end;
++	u8 hdr;
++};
++
++/*
++ * Find the next NAL unit at or after *pos in buf and advance *pos past it.
++ * Emulation prevention guarantees that 00 00 00, 00 00 01 and 00 00 02 never
++ * occur inside a NAL unit, and its last byte is never 0, so a NAL unit ends
++ * where the next start code prefix or trailing zero bytes begin.
++ */
++static bool vdec_h264_next_nal(const u8 *buf, size_t size, size_t *pos,
++			       struct h264_nal *nal)
+ {
+-	if (data_sz > 3 && data[0] == 0 && data[1] == 0 && data[2] == 1)
+-		return 3;
++	size_t i = *pos;
+ 
+-	if (data_sz > 4 && data[0] == 0 && data[1] == 0 && data[2] == 0 &&
+-	    data[3] == 1)
+-		return 4;
++	for (; i + 3 < size; i++) {
++		if (!buf[i] && !buf[i + 1] && buf[i + 2] == 1)
++			break;
++	}
++	if (i + 3 >= size) {
++		*pos = size;
++		return false;
++	}
+ 
+-	return -1;
++	nal->start = i;
++	nal->hdr = buf[i + 3];
++	for (i += 4; i + 2 < size; i++) {
++		if (!buf[i] && !buf[i + 1] && buf[i + 2] <= 1)
++			break;
++	}
++	if (i + 2 >= size)
++		i = size;
++	while (i > nal->start + 4 && !buf[i - 1])
++		i--;
++	nal->end = i;
++	*pos = i;
++
++	return true;
+ }
+ 
++static int vdec_h264_reserve_copy(struct vdec_h264_inst *inst, size_t size)
++{
++	struct mtk_vcodec_mem *mem = &inst->bs_copy;
++
++	if (mem->size >= size + H264_BS_TAIL)
++		return 0;
++	if (mem->va)
++		mtk_vcodec_mem_free(inst->ctx, mem);
++	mem->size = ALIGN(size + H264_BS_TAIL, SZ_64K);
++	if (mtk_vcodec_mem_alloc(inst->ctx, mem)) {
++		mem->size = 0;
++		return -ENOMEM;
++	}
++
++	return 0;
++}
++
++/*
++ * Pass one NAL unit, or the slices of one picture, to the firmware: it reads
++ * the bitstream from bs_dma and is told the size and the first byte of the
++ * (first) NAL unit. It parses SPS and PPS itself, the PPS from hdr_buf.
++ *
++ * The decoder behaves as if it started reading the bitstream at bs_dma rounded
++ * down to 16 bytes and decoded from the first start code found there, which
++ * can be the one of an earlier NAL unit. When only zero bytes (the leading
++ * zero of a four byte start code, trailing zero bytes) lie between that
++ * address and the NAL unit, the bitstream is passed from there. Otherwise the
++ * NAL unit is copied to the start of a buffer of its own.
++ */
+ static int vdec_h264_decode_nal(struct vdec_h264_inst *inst,
+-				struct mtk_vcodec_mem *bs,
+-				struct vdec_fb *fb, bool *res_chg)
++				struct mtk_vcodec_mem *bs, size_t start,
++				size_t end, u8 hdr, struct vdec_fb *fb,
++				bool *res_chg)
+ {
+ 	struct vdec_vpu_inst *vpu = &inst->vpu;
+-	int nal_start_idx = 0;
+-	int err = 0;
+-	unsigned int nal_start;
+-	unsigned int nal_type;
+-	unsigned char *buf;
+-	unsigned int buf_sz;
++	unsigned int nal_type = NAL_TYPE(hdr);
+ 	unsigned int data[2];
+-	uint64_t vdec_fb_va = (u64)(uintptr_t)fb;
+-	uint64_t y_fb_dma = fb ? (u64)fb->base_y.dma_addr : 0;
+-	uint64_t c_fb_dma = fb ? (u64)fb->base_c.dma_addr : 0;
+-
+-	mtk_vdec_debug(inst->ctx, "+ [%d] FB y_dma=%llx c_dma=%llx va=%p",
+-		       ++inst->num_nalu, y_fb_dma, c_fb_dma, fb);
+-
+-	buf = (unsigned char *)bs->va;
+-	buf_sz = bs->size;
+-	nal_start_idx = find_start_code(buf, buf_sz);
+-	if (nal_start_idx < 0) {
+-		mtk_vdec_err(inst->ctx, "invalid nal start code");
+-		err = -EIO;
+-		goto err_free_fb_out;
++	size_t lead;
++	int err;
++
++	if (nal_type == NAL_H264_PPS) {
++		/* the PPS without its start code */
++		if (end - start - 3 > HDR_PARSING_BUF_SZ)
++			return -EILSEQ;
++		memcpy(inst->vsi->hdr_buf, bs->va + start + 3, end - start - 3);
++	}
++
++	lead = (bs->dma_addr + start) & (H264_BS_ALIGN - 1);
++	if (lead && nal_type != NAL_H264_PPS && start >= lead &&
++	    !memchr_inv(bs->va + start - lead, 0, lead)) {
++		start -= lead;
++		lead = 0;
+ 	}
+ 
+-	nal_start = buf[nal_start_idx];
+-	nal_type = NAL_TYPE(buf[nal_start_idx]);
+-	mtk_vdec_debug(inst->ctx, "\n + NALU[%d] type %d +\n", inst->num_nalu,
+-		       nal_type);
++	data[0] = end - start;
++	data[1] = hdr;
++	if (nal_type == NAL_H264_PPS)
++		data[0] -= 3;
+ 
+-	if (nal_type == NAL_H264_PPS) {
+-		buf_sz -= nal_start_idx;
+-		if (buf_sz > HDR_PARSING_BUF_SZ) {
+-			err = -EILSEQ;
+-			goto err_free_fb_out;
+-		}
+-		memcpy(inst->vsi->hdr_buf, buf + nal_start_idx, buf_sz);
++	if (lead) {
++		err = vdec_h264_reserve_copy(inst, end - start);
++		if (err)
++			return err;
++		memcpy(inst->bs_copy.va, bs->va + start, end - start);
++		inst->vsi->dec.bs_dma = (u64)inst->bs_copy.dma_addr;
++	} else {
++		inst->vsi->dec.bs_dma = (u64)bs->dma_addr + start;
+ 	}
++	inst->vsi->dec.y_fb_dma = fb ? (u64)fb->base_y.dma_addr : 0;
++	inst->vsi->dec.c_fb_dma = fb ? (u64)fb->base_c.dma_addr : 0;
++	inst->vsi->dec.vdec_fb_va = (u64)(uintptr_t)fb;
+ 
+-	inst->vsi->dec.bs_dma = (uint64_t)bs->dma_addr;
+-	inst->vsi->dec.y_fb_dma = y_fb_dma;
+-	inst->vsi->dec.c_fb_dma = c_fb_dma;
+-	inst->vsi->dec.vdec_fb_va = vdec_fb_va;
++	inst->num_nalu++;
++	mtk_vdec_debug(inst->ctx, "+ NALU[%d] type %d, %u bytes at %zu%s",
++		       inst->num_nalu, nal_type, data[0], start,
++		       lead ? " (copied)" : "");
+ 
+-	data[0] = buf_sz;
+-	data[1] = nal_start;
+ 	err = vpu_dec_start(vpu, data, 2);
+ 	if (err) {
+ 		if (err > 0 && (DEC_ERR_RET(err) == H264_ERR_NOT_VALID)) {
+ 			mtk_vdec_err(inst->ctx, "- error bitstream - err = %d -", err);
+ 			err = -EIO;
+ 		}
+-		goto err_free_fb_out;
++		return err;
+ 	}
+ 
+ 	*res_chg = inst->vsi->dec.resolution_changed;
+@@ -402,7 +491,7 @@ static int vdec_h264_decode_nal(struct vdec_h264_inst *inst,
+ 		if (inst->vsi->dec.realloc_mv_buf) {
+ 			err = alloc_mv_buf(inst, &pic);
+ 			if (err)
+-				goto err_free_fb_out;
++				return err;
+ 		}
+ 	}
+ 
+@@ -412,161 +501,287 @@ static int vdec_h264_decode_nal(struct vdec_h264_inst *inst,
+ 						   MTK_INST_IRQ_RECEIVED,
+ 						   WAIT_INTR_TIMEOUT_MS, 0);
+ 		if (err)
+-			goto err_free_fb_out;
++			return err;
+ 
+ 		vpu_dec_end(vpu);
+ 	}
+ 
+-	mtk_vdec_debug(inst->ctx, "\n - NALU[%d] type=%d -\n", inst->num_nalu, nal_type);
+ 	return 0;
+-
+-err_free_fb_out:
+-	put_fb_to_free(inst, fb);
+-	mtk_vdec_err(inst->ctx, "\n - NALU[%d] err=%d -\n", inst->num_nalu, err);
+-	return err;
+ }
+ 
+-/* Offset of the next start code (00 00 01) at or after @from, or @size */
+-static size_t next_start_code(const unsigned char *buf, size_t from,
+-			      size_t size)
++static bool vdec_h264_is_slice(unsigned int nal_type)
+ {
+-	size_t i;
++	return nal_type == NAL_NON_IDR_SLICE || nal_type == NAL_IDR_SLICE;
++}
+ 
+-	for (i = from; i + 3 <= size; i++)
+-		if (buf[i] == 0 && buf[i + 1] == 0 && buf[i + 2] == 1)
+-			return i;
++/*
++ * NAL unit types that begin a new access unit when they follow the slices of
++ * a picture (H.264 7.4.1.2.3). A slice begins one when it is the first slice
++ * of a picture. Prefix NAL units (14) are left out: in SVC streams one comes
++ * before every slice of the base layer.
++ */
++static bool vdec_h264_starts_au(unsigned int nal_type)
++{
++	return (nal_type >= NAL_H264_SEI && nal_type <= NAL_H264_AUD) ||
++	       (nal_type >= NAL_H264_SUBSET_SPS && nal_type <= 18);
++}
+ 
+-	return size;
++/*
++ * Is the slice NAL unit at nal the first slice of a picture? Its
++ * first_mb_in_slice, the first ue(v) of the slice header, is 0 if the first
++ * bit after the NAL unit header is set.
++ */
++static bool vdec_h264_first_slice(const u8 *buf, const struct h264_nal *nal)
++{
++	return nal->end > nal->start + 4 && (buf[nal->start + 4] & 0x80);
+ }
+ 
+ /*
+- * The decoder starts reading at the bitstream address rounded down to 16
+- * bytes and decodes from the first start code it finds there. A unit
+- * whose start code has another one in front of it within that window
+- * has to be copied to a buffer of its own; so do the parameter sets,
+- * which the firmware parses the same way.
++ * The slice_type of a slice, from the NAL unit (at its header byte) of len
++ * bytes, or -1 if it cannot be read.
+  */
+-#define BS_ALIGN	16
++static int vdec_h264_slice_type(const u8 *nal, size_t len)
++{
++	unsigned int avail = 0, zeros = 0, i, k;
++	u64 bits = 0;
++	int val = -1;
++
++	/* the start of the RBSP, without emulation prevention bytes */
++	for (i = 1; i < len && avail < 64; i++) {
++		if (zeros >= 2 && nal[i] == 3) {
++			zeros = 0;
++			continue;
++		}
++		zeros = nal[i] ? 0 : zeros + 1;
++		bits |= (u64)nal[i] << (56 - avail);
++		avail += 8;
++	}
++
++	/* first_mb_in_slice, then slice_type, both ue(v) */
++	for (k = 0; k < 2; k++) {
++		unsigned int n;
++
++		if (!bits)
++			return -1;
++		n = 2 * (64 - fls64(bits)) + 1;
++		if (n > avail)
++			return -1;
++		val = (bits >> (64 - n)) - 1;
++		bits <<= n;
++		avail -= n;
++	}
++
++	return val;
++}
+ 
+-static bool vdec_h264_needs_copy(const unsigned char *buf, size_t start)
++/*
++ * After a flush (a drain, a seek or a resolution change) the firmware has no
++ * reference frames, and a picture that needs one makes it time out after a
++ * second. Enough timeouts leave it unable to decode anything until the next
++ * reboot. Pictures are therefore skipped up to a point decoding can resume
++ * from: an IDR picture, or an I picture. After an I picture, B pictures are
++ * also skipped up to the next P or I picture, as in an open GOP the B pictures
++ * that follow it can refer to pictures from before it.
++ */
++static bool vdec_h264_want_picture(struct vdec_h264_inst *inst, const u8 *buf,
++				   const struct h264_nal *slice)
+ {
+-	return next_start_code(buf, round_down(start, BS_ALIGN), start + 2) < start;
++	int type;
++
++	if (NAL_TYPE(slice->hdr) == NAL_IDR_SLICE) {
++		inst->need_key = false;
++		inst->skip_b = false;
++		return true;
++	}
++	if (!inst->need_key && !inst->skip_b)
++		return true;
++
++	type = vdec_h264_slice_type(buf + slice->start + 3,
++				    slice->end - slice->start - 3);
++	if (type < 0)
++		return !inst->need_key;
++	type %= 5;
++
++	if (inst->need_key) {
++		if (type != H264_SLICE_I && type != H264_SLICE_SI)
++			return false;
++		inst->need_key = false;
++		inst->skip_b = true;
++		return true;
++	}
++	if (type == H264_SLICE_B)
++		return false;
++	inst->skip_b = false;
++
++	return true;
+ }
+ 
+-static int vdec_h264_copy_nal(struct vdec_h264_inst *inst,
+-			      struct mtk_vcodec_mem *dst,
+-			      struct mtk_vcodec_mem *nal)
++/*
++ * Copy the slices of a picture between start and end, without the other NAL
++ * units among them, to bs_copy.
++ */
++static int vdec_h264_gather_slices(struct vdec_h264_inst *inst,
++				   struct mtk_vcodec_mem *bs, size_t start,
++				   size_t end, size_t *size)
+ {
+-	if (dst->size < nal->size) {
+-		if (dst->va)
+-			mtk_vcodec_mem_free(inst->ctx, dst);
+-		dst->size = round_up(nal->size, SZ_4K);
+-		if (mtk_vcodec_mem_alloc(inst->ctx, dst)) {
+-			dst->size = 0;
+-			return -ENOMEM;
+-		}
++	struct h264_nal nal;
++	size_t pos = start;
++	int err;
++
++	err = vdec_h264_reserve_copy(inst, end - start);
++	if (err)
++		return err;
++
++	*size = 0;
++	while (vdec_h264_next_nal(bs->va, end, &pos, &nal)) {
++		if (!vdec_h264_is_slice(NAL_TYPE(nal.hdr)))
++			continue;
++		memcpy(inst->bs_copy.va + *size, bs->va + nal.start,
++		       nal.end - nal.start);
++		*size += nal.end - nal.start;
+ 	}
+ 
+-	memcpy(dst->va, nal->va, nal->size);
+-	nal->va = dst->va;
+-	nal->dma_addr = dst->dma_addr;
+ 	return 0;
+ }
+ 
+ /*
+- * The firmware takes one NAL unit per call, while the stateful decoder
+- * interface hands the driver one access unit per buffer. Feed the units
+- * of the buffer to the firmware one by one: the parameter sets, then the
+- * slices of the picture together. Units it does not decode (SEI,
+- * delimiters, filler) are skipped: handed the frame buffer with an SEI,
+- * it loses the picture decoded into it later. The frame buffer goes with
+- * the slices only, and one no slice used goes back to the free list.
+- * Without a frame buffer only the parameter sets are of interest, so
+- * stop at the first slice.
++ * A buffer holds one access unit (V4L2_PIX_FMT_H264): any SPS, PPS, SEI and
++ * other NAL units, then the slices of one picture. The firmware handles one
++ * NAL unit per call, or the slices of one picture together, and is told only
++ * the type of the first one, so the buffer is passed on in those pieces: each
++ * SPS and PPS on its own, then all the slices. NAL units that carry nothing
++ * the decoder needs (SEI, access unit delimiters, end of sequence, filler,
++ * extensions) are skipped, also when they sit between the slices.
++ *
++ * Only the slices write into fb. When fb is NULL (looking for the stream
++ * header) the slices are not decoded. After a resolution change the rest of
++ * the buffer is left alone, as the caller passes it again once the new frame
++ * buffers are there. A second picture in the buffer is dropped.
++ *
++ * Ryan Brue's tree for the Fire HD 10 (suez) handled access units on this
++ * firmware first, and in this way: "media: mediatek: vcodec: Decode H.264
++ * access units on MT8173" in github.com/ryanabx/linux.
+  */
+ static int vdec_h264_decode(void *h_vdec, struct mtk_vcodec_mem *bs,
+ 			    struct vdec_fb *fb, bool *res_chg)
+ {
+ 	struct vdec_h264_inst *inst = (struct vdec_h264_inst *)h_vdec;
+-	const unsigned char *buf;
+-	bool fb_used = false;
+-	size_t start, end;
+-	int err;
++	bool have_nal = false, in_pic = false, gaps = false, gap = false;
++	bool fb_given = false, tail = false;
++	struct h264_nal nal, pic = { };
++	size_t pos = 0;
++	int err = 0;
++
++	*res_chg = false;
+ 
+ 	/* bs NULL means flush decoder */
+-	if (!bs)
++	if (!bs) {
++		inst->need_key = true;
+ 		return vpu_dec_reset(&inst->vpu);
++	}
+ 
+-	*res_chg = false;
+-	buf = bs->va;
+-	start = next_start_code(buf, 0, bs->size);
+-	if (start == bs->size)
+-		return vdec_h264_decode_nal(inst, bs, fb, res_chg);
+-
+-	while (start < bs->size) {
+-		struct mtk_vcodec_mem nal = *bs;
+-		unsigned int nal_type;
+-		bool is_slice;
+-
+-		end = next_start_code(buf, start + 3, bs->size);
+-		/* A zero byte before the next start code belongs to it */
+-		if (end < bs->size && buf[end - 1] == 0)
+-			end--;
+-
+-		nal_type = start + 3 < end ? NAL_TYPE(buf[start + 3]) : 0;
+-		is_slice = nal_type == NAL_NON_IDR_SLICE ||
+-			   nal_type == NAL_IDR_SLICE;
+-		if (!fb && is_slice)
++	/* the NAL units up to the end of the slices of the first picture */
++	for (;;) {
++		bool more = vdec_h264_next_nal(bs->va, bs->size, &pos, &nal);
++		unsigned int nal_type = more ? NAL_TYPE(nal.hdr) : 0;
++
++		have_nal |= more;
++		if (in_pic) {
++			if (!more)
++				break;
++			if (vdec_h264_starts_au(nal_type) ||
++			    nal_type == NAL_H264_END_OF_SEQ ||
++			    nal_type == NAL_H264_END_OF_STREAM ||
++			    (vdec_h264_is_slice(nal_type) &&
++			     vdec_h264_first_slice(bs->va, &nal))) {
++				tail = true;
++				break;
++			}
++			if (vdec_h264_is_slice(nal_type)) {
++				gaps |= gap;
++				pic.end = nal.end;
++			} else {
++				gap = true;
++			}
++			continue;
++		}
++
++		if (!more)
+ 			break;
+ 
+-		if (!is_slice && nal_type != NAL_H264_SPS &&
+-		    nal_type != NAL_H264_PPS) {
+-			start = next_start_code(buf, end, bs->size);
++		if (vdec_h264_is_slice(nal_type)) {
++			if (!fb)
++				break;
++			pic = nal;
++			in_pic = true;
+ 			continue;
+ 		}
+ 
+-		/*
+-		 * The slices of a picture go in one call: the hardware reads
+-		 * on through them, and interrupts once, at the picture's end.
+-		 */
+-		if (is_slice)
+-			end = bs->size;
+-
+-		nal.va = bs->va + start;
+-		nal.dma_addr = bs->dma_addr + start;
+-		nal.size = end - start;
+-
+-		if (!is_slice)
+-			err = vdec_h264_copy_nal(inst, &inst->param_buf, &nal);
+-		else if (vdec_h264_needs_copy(buf, start))
+-			err = vdec_h264_copy_nal(inst, &inst->slice_buf, &nal);
+-		else
+-			err = 0;
+-		if (err) {
+-			if (!fb_used)
+-				put_fb_to_free(inst, fb);
+-			return err;
+-		}
++		if (nal_type != NAL_H264_SPS && nal_type != NAL_H264_PPS)
++			continue;
+ 
+-		err = vdec_h264_decode_nal(inst, &nal, is_slice ? fb : NULL,
+-					   res_chg);
+-		if (err) {
+-			/* a failed slice has already returned it */
+-			if (!is_slice && !fb_used)
+-				put_fb_to_free(inst, fb);
+-			return err;
+-		}
+-		fb_used |= is_slice;
++		err = vdec_h264_decode_nal(inst, bs, nal.start, nal.end,
++					   nal.hdr, NULL, res_chg);
++		if (err)
++			goto err_free_fb_out;
+ 		if (*res_chg)
+ 			break;
++	}
++
++	if (in_pic && vdec_h264_want_picture(inst, bs->va, &pic)) {
++		fb_given = true;
++		if (gaps) {
++			struct mtk_vcodec_mem copy;
++			size_t size;
++
++			err = vdec_h264_gather_slices(inst, bs, pic.start,
++						      pic.end, &size);
++			if (err)
++				goto err_free_fb_out;
++			copy = inst->bs_copy;
++			err = vdec_h264_decode_nal(inst, &copy, 0, size,
++						   pic.hdr, fb, res_chg);
++		} else {
++			err = vdec_h264_decode_nal(inst, bs, pic.start, pic.end,
++						   pic.hdr, fb, res_chg);
++		}
++		if (err)
++			goto err_free_fb_out;
++	} else if (in_pic) {
++		mtk_vdec_debug(inst->ctx, "picture skipped, waiting for a keyframe");
++	}
++
++	/* anything after the picture that belongs to another access unit */
++	if (tail) {
++		do {
++			unsigned int nal_type = NAL_TYPE(nal.hdr);
++
++			if (vdec_h264_is_slice(nal_type) ||
++			    vdec_h264_starts_au(nal_type)) {
++				dev_warn_ratelimited(&inst->ctx->dev->plat_dev->dev,
++						     "[MTK_VCODEC][%d]: NAL unit type %u after the picture: more than one access unit in a buffer, the rest is dropped\n",
++						     inst->ctx->id, nal_type);
++				break;
++			}
++		} while (vdec_h264_next_nal(bs->va, bs->size, &pos, &nal));
++	}
+ 
+-		start = next_start_code(buf, end, bs->size);
++	if (!have_nal) {
++		mtk_vdec_err(inst->ctx, "no NAL unit in %zu bytes", bs->size);
++		err = -EINVAL;
++		goto err_free_fb_out;
+ 	}
+ 
+-	if (!fb_used)
++	/* the firmware has not seen fb, so it has to be handed back here */
++	if (!fb_given)
+ 		put_fb_to_free(inst, fb);
+ 
+ 	return 0;
++
++err_free_fb_out:
++	put_fb_to_free(inst, fb);
++	mtk_vdec_err(inst->ctx, "\n - NALU[%d] err=%d -\n", inst->num_nalu, err);
++	return err;
+ }
+ 
+ static void vdec_h264_get_fb(struct vdec_h264_inst *inst,
+diff --git a/drivers/media/platform/mediatek/vcodec/decoder/vdec/vdec_vp8_if.c b/drivers/media/platform/mediatek/vcodec/decoder/vdec/vdec_vp8_if.c
+index fd15d462b..287cbb9cb 100644
+--- a/drivers/media/platform/mediatek/vcodec/decoder/vdec/vdec_vp8_if.c
++++ b/drivers/media/platform/mediatek/vcodec/decoder/vdec/vdec_vp8_if.c
+@@ -160,6 +160,7 @@ struct vdec_vp8_inst {
+ 	struct mtk_vcodec_dec_ctx *ctx;
+ 	struct vdec_vpu_inst vpu;
+ 	struct vdec_vp8_vsi *vsi;
++	bool need_key;
+ };
+ 
+ static void get_hw_reg_base(struct vdec_vp8_inst *inst)
+@@ -407,6 +408,7 @@ static int vdec_vp8_init(struct mtk_vcodec_dec_ctx *ctx)
+ 
+ 	inst->vsi = (struct vdec_vp8_vsi *)inst->vpu.vsi;
+ 	init_list(inst);
++	inst->need_key = true;
+ 	err = alloc_working_buf(inst);
+ 	if (err)
+ 		goto error_deinit;
+@@ -424,6 +426,18 @@ static int vdec_vp8_init(struct mtk_vcodec_dec_ctx *ctx)
+ 	return err;
+ }
+ 
++/*
++ * A key frame has frame type 0 in bit 0 of the frame tag and the start code
++ * 9d 01 2a after the three tag bytes, followed by width and height.
++ */
++static bool vp8_is_key_frame(const struct mtk_vcodec_mem *bs)
++{
++	const u8 *p = bs->va;
++
++	return bs->size >= 10 && !(p[0] & 1) && p[3] == 0x9d && p[4] == 0x01 &&
++	       p[5] == 0x2a;
++}
++
+ static int vdec_vp8_decode(void *h_vdec, struct mtk_vcodec_mem *bs,
+ 			   struct vdec_fb *fb, bool *res_chg)
+ {
+@@ -439,9 +453,28 @@ static int vdec_vp8_decode(void *h_vdec, struct mtk_vcodec_mem *bs,
+ 	/* bs NULL means flush decoder */
+ 	if (bs == NULL) {
+ 		move_fb_list_use_to_free(inst);
++		inst->need_key = true;
+ 		return vpu_dec_reset(vpu);
+ 	}
+ 
++	/*
++	 * The firmware is given bytes 6 to 9 of the frame as its width and
++	 * height. Before the first key frame of a stream, and after a reset,
++	 * an inter frame there is taken for a stream header with a bogus size
++	 * (7168x7823 for a 1920x1080 stream), which the driver signals as a
++	 * resolution change. Skip frames up to a key frame, as for VP9.
++	 */
++	if (inst->need_key) {
++		if (!vp8_is_key_frame(bs)) {
++			mtk_vdec_debug(inst->ctx, "frame skipped, waiting for a key frame");
++			if (fb)
++				add_fb_to_free_list(inst, fb);
++			*res_chg = false;
++			return 0;
++		}
++		inst->need_key = false;
++	}
++
+ 	y_fb_dma = fb ? (u64)fb->base_y.dma_addr : 0;
+ 	c_fb_dma = fb ? (u64)fb->base_c.dma_addr : 0;
+ 
+diff --git a/drivers/media/platform/mediatek/vcodec/decoder/vdec/vdec_vp9_if.c b/drivers/media/platform/mediatek/vcodec/decoder/vdec/vdec_vp9_if.c
+index 80554b2c2..539b4e050 100644
+--- a/drivers/media/platform/mediatek/vcodec/decoder/vdec/vdec_vp9_if.c
++++ b/drivers/media/platform/mediatek/vcodec/decoder/vdec/vdec_vp9_if.c
+@@ -186,6 +186,10 @@ struct vdec_vp9_vsi {
+  * @total_frm_cnt : total frame count, it do not include sub-frames in super
+  *	    frame
+  * @mem : instance memory information
++ * @sf_bs_copy : the sub-frame of a super frame that is being decoded
++ * @need_key : skip frames up to a key frame (at the start and after a reset)
++ * @refused_keys : key frames the firmware refused in a row while looking for
++ *	the stream header
+  */
+ struct vdec_vp9_inst {
+ 	struct mtk_vcodec_mem mv_buf;
+@@ -202,6 +206,9 @@ struct vdec_vp9_inst {
+ 	struct vdec_vp9_vsi *vsi;
+ 	unsigned int total_frm_cnt;
+ 	struct mtk_vcodec_mem mem;
++	struct mtk_vcodec_mem sf_bs_copy;
++	bool need_key;
++	unsigned int refused_keys;
+ };
+ 
+ static bool vp9_is_sf_ref_fb(struct vdec_vp9_inst *inst, struct vdec_fb *fb)
+@@ -358,6 +365,19 @@ static int vp9_get_sf_ref_fb(struct vdec_vp9_inst *inst)
+ 	return idx;
+ }
+ 
++/* the largest picture the decoder takes */
++static void vp9_max_pic_size(struct vdec_vp9_inst *inst, unsigned int *w,
++			     unsigned int *h)
++{
++	if (!(inst->ctx->dev->dec_capability & VCODEC_CAPABILITY_4K_DISABLED)) {
++		*w = VCODEC_DEC_4K_CODED_WIDTH;
++		*h = VCODEC_DEC_4K_CODED_HEIGHT;
++	} else {
++		*w = MTK_VDEC_MAX_W;
++		*h = MTK_VDEC_MAX_H;
++	}
++}
++
+ static bool vp9_alloc_work_buf(struct vdec_vp9_inst *inst)
+ {
+ 	struct vdec_vp9_vsi *vsi = inst->vsi;
+@@ -367,15 +387,7 @@ static bool vp9_alloc_work_buf(struct vdec_vp9_inst *inst)
+ 	unsigned int max_pic_w;
+ 	unsigned int max_pic_h;
+ 
+-
+-	if (!(inst->ctx->dev->dec_capability &
+-		VCODEC_CAPABILITY_4K_DISABLED)) {
+-		max_pic_w = VCODEC_DEC_4K_CODED_WIDTH;
+-		max_pic_h = VCODEC_DEC_4K_CODED_HEIGHT;
+-	} else {
+-		max_pic_w = MTK_VDEC_MAX_W;
+-		max_pic_h = MTK_VDEC_MAX_H;
+-	}
++	vp9_max_pic_size(inst, &max_pic_w, &max_pic_h);
+ 
+ 	if ((vsi->pic_w > max_pic_w) ||
+ 		(vsi->pic_h > max_pic_h)) {
+@@ -451,6 +463,46 @@ static bool vp9_add_to_fb_disp_list(struct vdec_vp9_inst *inst,
+ 	return true;
+ }
+ 
++/*
++ * Copy a decoded frame with the CPU. The super frame reference buffers are
++ * coherent, CAPTURE buffers may be cached (V4L2_MEMORY_FLAG_NON_COHERENT, or a
++ * cached DMABUF): the caches have to be invalidated for what the hardware
++ * wrote to the source and cleaned for what the CPU writes to the destination.
++ * The source is only read, so for a DMABUF only its writers are waited for.
++ */
++static void vp9_copy_fb(struct vdec_vp9_inst *inst, struct vdec_fb *dst,
++			struct vdec_fb *src)
++{
++	bool src_cached = !vp9_is_sf_ref_fb(inst, src);
++	bool dst_cached = !vp9_is_sf_ref_fb(inst, dst);
++	int err;
++
++	if (src_cached) {
++		err = mtk_vdec_fb_begin_cpu_access(src, DMA_FROM_DEVICE);
++		if (err)
++			mtk_vdec_err(inst->ctx, "CPU read access to a frame: %d", err);
++	}
++	if (dst_cached) {
++		err = mtk_vdec_fb_begin_cpu_access(dst, DMA_TO_DEVICE);
++		if (err)
++			mtk_vdec_err(inst->ctx, "CPU write access to a frame: %d", err);
++	}
++
++	memcpy(dst->base_y.va, src->base_y.va, src->base_y.size);
++	memcpy(dst->base_c.va, src->base_c.va, src->base_c.size);
++
++	if (dst_cached) {
++		err = mtk_vdec_fb_end_cpu_access(dst, DMA_TO_DEVICE);
++		if (err)
++			mtk_vdec_err(inst->ctx, "ending CPU write access to a frame: %d", err);
++	}
++	if (src_cached) {
++		err = mtk_vdec_fb_end_cpu_access(src, DMA_FROM_DEVICE);
++		if (err)
++			mtk_vdec_err(inst->ctx, "ending CPU read access to a frame: %d", err);
++	}
++}
++
+ /* If any buffer updating is signaled it should be done here. */
+ static void vp9_swap_frm_bufs(struct vdec_vp9_inst *inst)
+ {
+@@ -478,12 +530,7 @@ static void vp9_swap_frm_bufs(struct vdec_vp9_inst *inst)
+ 			frm_to_show->fb->base_y.size) &&
+ 			(inst->cur_fb->base_c.size >=
+ 			frm_to_show->fb->base_c.size)) {
+-			memcpy((void *)inst->cur_fb->base_y.va,
+-				(void *)frm_to_show->fb->base_y.va,
+-				frm_to_show->fb->base_y.size);
+-			memcpy((void *)inst->cur_fb->base_c.va,
+-				(void *)frm_to_show->fb->base_c.va,
+-				frm_to_show->fb->base_c.size);
++			vp9_copy_fb(inst, inst->cur_fb, frm_to_show->fb);
+ 		} else {
+ 			/* After resolution change case, current CAPTURE buffer
+ 			 * may have less buffer size than frm_to_show buffer
+@@ -768,6 +815,10 @@ static void vdec_vp9_deinit(void *h_vdec)
+ 	if (mem->va)
+ 		mtk_vcodec_mem_free(inst->ctx, mem);
+ 
++	mem = &inst->sf_bs_copy;
++	if (mem->va)
++		mtk_vcodec_mem_free(inst->ctx, mem);
++
+ 	vp9_free_all_sf_ref_fb(inst);
+ 	vp9_free_inst(inst);
+ }
+@@ -794,6 +845,7 @@ static int vdec_vp9_init(struct mtk_vcodec_dec_ctx *ctx)
+ 	inst->vsi = (struct vdec_vp9_vsi *)inst->vpu.vsi;
+ 
+ 	inst->vsi->show_frame |= BIT(3);
++	inst->need_key = true;
+ 
+ 	init_all_fb_lists(inst);
+ 
+@@ -806,12 +858,151 @@ static int vdec_vp9_init(struct mtk_vcodec_dec_ctx *ctx)
+ 	return -EINVAL;
+ }
+ 
++/*
++ * The hardware decodes a sub-frame of a super frame from the start of the
++ * bitstream buffer. The sub-frames after the first are therefore copied to the
++ * start of a buffer of the driver's, not over the start of the OUTPUT buffer,
++ * which may be cached (a DMABUF from a cached heap) and which the hardware
++ * would then read stale, and from which a sub-frame could overlap its copy.
++ */
++static int vp9_copy_sub_frame(struct vdec_vp9_inst *inst,
++			      struct mtk_vcodec_mem *bs, unsigned int idx)
++{
++	struct vdec_vp9_vsi *vsi = inst->vsi;
++	struct mtk_vcodec_mem *mem = &inst->sf_bs_copy;
++	unsigned int off, sz;
++
++	if (idx >= ARRAY_SIZE(vsi->sf_frm_offset))
++		return -EINVAL;
++	off = vsi->sf_frm_offset[idx];
++	sz = vsi->sf_frm_sz[idx];
++	if (off > bs->size || sz > bs->size - off) {
++		mtk_vdec_err(inst->ctx, "sub-frame %u (%u bytes at %u) outside the %zu byte frame",
++			     idx, sz, off, bs->size);
++		return -EINVAL;
++	}
++
++	/*
++	 * The firmware is given the size of the whole frame from the start of
++	 * the copy, and the bitstream reader reads ahead past that.
++	 */
++	if (mem->size < bs->size + MTK_VDEC_BS_TAIL) {
++		if (mem->va)
++			mtk_vcodec_mem_free(inst->ctx, mem);
++		mem->size = ALIGN(bs->size + MTK_VDEC_BS_TAIL, SZ_64K);
++		if (mtk_vcodec_mem_alloc(inst->ctx, mem)) {
++			mem->size = 0;
++			return -ENOMEM;
++		}
++	}
++	memcpy(mem->va, bs->va + off, sz);
++
++	/* the size stays the one of the whole frame, as for the first sub-frame */
++	vsi->bs.va = mem->va;
++	vsi->bs.dma_addr = mem->dma_addr;
++
++	return 0;
++}
++
++/*
++ * Does the buffer start with a key frame? A super frame starts with its first
++ * frame. The uncompressed header begins with frame_marker (2 bits), the
++ * profile (2 bits, and a reserved bit for profile 3), show_existing_frame and
++ * frame_type, which is 0 for a key frame.
++ */
++static bool vp9_is_key_frame(const struct mtk_vcodec_mem *bs)
++{
++	const u8 *p = bs->va;
++	unsigned int bit = 4;
++
++	if (!bs->size || (p[0] >> 6) != 2)
++		return false;
++	if (((p[0] >> 4) & 3) == 3)
++		bit++;
++	if (p[0] & BIT(7 - bit))
++		return false;
++
++	return !(p[0] & BIT(6 - bit));
++}
++
++/* The profile of a frame: profile_low_bit and profile_high_bit after the frame marker. */
++static unsigned int vp9_frame_profile(const struct mtk_vcodec_mem *bs)
++{
++	const u8 *p = bs->va;
++
++	return ((p[0] >> 5) & 1) | ((p[0] >> 3) & 2);
++}
++
++/*
++ * The frame size of a profile 0 key frame (vp9_is_key_frame()), from its
++ * uncompressed header: the first byte, the sync code 49 83 42, the colour
++ * space (3 bits) and, unless it is RGB, which profile 0 does not have, the
++ * colour range (1 bit), then frame_width_minus_1 and frame_height_minus_1
++ * (16 bits each). False if the header is not one of a profile 0 key frame.
++ */
++static bool vp9_key_frame_size(const struct mtk_vcodec_mem *bs, unsigned int *w,
++			       unsigned int *h)
++{
++	const u8 *p = bs->va;
++	u64 bits;
++
++	if (bs->size < 10 || p[1] != 0x49 || p[2] != 0x83 || p[3] != 0x42 ||
++	    (p[4] >> 5) == 7)
++		return false;
++
++	/* bit 4 of byte 4 is the colour range: the size starts at bit 3 */
++	bits = (u64)p[4] << 32 | (u64)p[5] << 24 | p[6] << 16 | p[7] << 8 | p[8];
++	*w = ((bits >> 20) & 0xffff) + 1;
++	*h = ((bits >> 4) & 0xffff) + 1;
++
++	return true;
++}
++
++/* refused key frames in a row after which the stream is taken as undecodable */
++#define VP9_MAX_REFUSED_KEYS	2
++
++/*
++ * Looking for the stream header (no frame buffer yet), the firmware answered
++ * that it cannot parse a profile 0 key frame. A corrupt frame is no stream
++ * header: the decoder waits for the next key frame, as a software decoder
++ * would. A key frame larger than the decoder takes, a second refusal in a
++ * row, a profile the firmware does not decode (profile 2 is refused alike)
++ * and an IPI failure (no answer) stay errors, so that a stream the hardware
++ * cannot decode fails instead of being skipped for ever.
++ */
++static bool vp9_skip_refused_key(struct vdec_vp9_inst *inst,
++				 const struct mtk_vcodec_mem *bs,
++				 const struct vdec_fb *fb)
++{
++	unsigned int w, h, max_w, max_h;
++
++	if (fb || !inst->vpu.fw_refused || !vp9_is_key_frame(bs) ||
++	    vp9_frame_profile(bs))
++		return false;
++
++	vp9_max_pic_size(inst, &max_w, &max_h);
++	if (vp9_key_frame_size(bs, &w, &h) && (w > max_w || h > max_h)) {
++		mtk_vdec_err(inst->ctx, "key frame of %ux%u refused: larger than %ux%u",
++			     w, h, max_w, max_h);
++		return false;
++	}
++
++	if (++inst->refused_keys >= VP9_MAX_REFUSED_KEYS) {
++		mtk_vdec_err(inst->ctx, "%u key frames refused in a row",
++			     inst->refused_keys);
++		return false;
++	}
++
++	return true;
++}
++
+ static int vdec_vp9_decode(void *h_vdec, struct mtk_vcodec_mem *bs,
+ 			   struct vdec_fb *fb, bool *res_chg)
+ {
+ 	int ret = 0;
+ 	struct vdec_vp9_inst *inst = (struct vdec_vp9_inst *)h_vdec;
+ 	struct vdec_vp9_vsi *vsi = inst->vsi;
++	const u8 *hdr;
+ 	u32 data[3];
+ 	int i;
+ 
+@@ -820,6 +1011,8 @@ static int vdec_vp9_decode(void *h_vdec, struct mtk_vcodec_mem *bs,
+ 	if ((bs == NULL) && (fb == NULL)) {
+ 		mtk_vdec_debug(inst->ctx, "[EOS]");
+ 		vp9_reset(inst);
++		inst->need_key = true;
++		inst->refused_keys = 0;
+ 		return ret;
+ 	}
+ 
+@@ -830,12 +1023,28 @@ static int vdec_vp9_decode(void *h_vdec, struct mtk_vcodec_mem *bs,
+ 
+ 	mtk_vdec_debug(inst->ctx, "Input BS Size = %zu", bs->size);
+ 
++	/*
++	 * After a reset the firmware has no reference frames, and given an
++	 * inter frame it reports a bogus frame size and super frame layout.
++	 */
++	if (inst->need_key) {
++		if (!vp9_is_key_frame(bs)) {
++			mtk_vdec_debug(inst->ctx, "frame skipped, waiting for a key frame");
++			if (fb)
++				vp9_add_to_fb_free_list(inst, fb);
++			return 0;
++		}
++		inst->need_key = false;
++	}
++
++	/* the firmware gets the first bytes of the buffer the last sub-frame was in */
++	hdr = bs->va;
+ 	while (1) {
+ 		struct vdec_fb *cur_fb = NULL;
+ 
+-		data[0] = *((unsigned int *)bs->va);
+-		data[1] = *((unsigned int *)(bs->va + 4));
+-		data[2] = *((unsigned int *)(bs->va + 8));
++		data[0] = *((unsigned int *)hdr);
++		data[1] = *((unsigned int *)(hdr + 4));
++		data[2] = *((unsigned int *)(hdr + 8));
+ 
+ 		vsi->bs = *bs;
+ 
+@@ -857,12 +1066,10 @@ static int vdec_vp9_decode(void *h_vdec, struct mtk_vcodec_mem *bs,
+ 		} else {
+ 			if ((vsi->sf_frm_cnt > 0) &&
+ 				(vsi->sf_frm_idx < vsi->sf_frm_cnt)) {
+-				unsigned int idx = vsi->sf_frm_idx;
+-
+-				memcpy((void *)bs->va,
+-					(void *)(bs->va +
+-					vsi->sf_frm_offset[idx]),
+-					vsi->sf_frm_sz[idx]);
++				ret = vp9_copy_sub_frame(inst, bs, vsi->sf_frm_idx);
++				if (ret)
++					goto DECODE_ERROR;
++				hdr = inst->sf_bs_copy.va;
+ 			}
+ 		}
+ 
+@@ -871,9 +1078,27 @@ static int vdec_vp9_decode(void *h_vdec, struct mtk_vcodec_mem *bs,
+ 
+ 		ret = vpu_dec_start(&inst->vpu, data, 3);
+ 		if (ret) {
+-			mtk_vdec_err(inst->ctx, "vpu_dec_start failed");
++			mtk_vdec_err(inst->ctx, "vpu_dec_start failed: %d", ret);
++			if (vp9_skip_refused_key(inst, bs, fb)) {
++				mtk_vdec_err(inst->ctx,
++					     "key frame refused, waiting for the next one");
++				/*
++				 * What the firmware made of the refused frame's
++				 * super frame index must not apply to the next
++				 * key frame. Not vp9_reset(): before the stream
++				 * header it would allocate super frame reference
++				 * buffers of no size.
++				 */
++				vsi->sf_init = 0;
++				vsi->sf_frm_cnt = 0;
++				vsi->sf_frm_idx = 0;
++				inst->need_key = true;
++				return 0;
++			}
+ 			goto DECODE_ERROR;
+ 		}
++		if (!fb)
++			inst->refused_keys = 0;
+ 
+ 		if (vsi->show_frame & BIT(1)) {
+ 			memset(inst->seg_id_buf.va, 0, inst->seg_id_buf.size);
+@@ -962,7 +1187,8 @@ static int vdec_vp9_decode(void *h_vdec, struct mtk_vcodec_mem *bs,
+ 	inst->total_frm_cnt++;
+ 
+ DECODE_ERROR:
+-	if (ret < 0)
++	/* also for a positive error, the status the firmware returned */
++	if (ret)
+ 		vp9_add_to_fb_free_list(inst, fb);
+ 
+ 	return ret;
+diff --git a/drivers/media/platform/mediatek/vcodec/decoder/vdec_drv_if.h b/drivers/media/platform/mediatek/vcodec/decoder/vdec_drv_if.h
+index bfd297c96..632edd5f1 100644
+--- a/drivers/media/platform/mediatek/vcodec/decoder/vdec_drv_if.h
++++ b/drivers/media/platform/mediatek/vcodec/decoder/vdec_drv_if.h
+@@ -10,6 +10,14 @@
+ 
+ #include "mtk_vcodec_dec.h"
+ 
++/*
++ * Room the decoders' bitstream reader (VLD) needs after the end of a bitstream: it
++ * reads ahead past the data it is given and faults on an IOVA page that is not
++ * mapped. Reserved after every bitstream copied into a buffer of the driver's, and
++ * the reason a bitstream that ends closer than this to the end of its own buffer is
++ * copied.
++ */
++#define MTK_VDEC_BS_TAIL	SZ_4K
+ 
+ /**
+  * enum vdec_fb_status  - decoder frame buffer status
+diff --git a/drivers/media/platform/mediatek/vcodec/decoder/vdec_vpu_if.c b/drivers/media/platform/mediatek/vcodec/decoder/vdec_vpu_if.c
+index b35759a0b..d6fd00334 100644
+--- a/drivers/media/platform/mediatek/vcodec/decoder/vdec_vpu_if.c
++++ b/drivers/media/platform/mediatek/vcodec/decoder/vdec_vpu_if.c
+@@ -158,6 +158,7 @@ static int vcodec_vpu_send_msg(struct vdec_vpu_inst *vpu, void *msg, int len)
+ 
+ 	vpu->failure = 0;
+ 	vpu->signaled = 0;
++	vpu->fw_refused = false;
+ 
+ 	if (vpu->ctx->dev->vdec_pdata->hw_arch == MTK_VDEC_LAT_SINGLE_CORE) {
+ 		if (msgid == AP_IPIMSG_DEC_CORE ||
+@@ -177,6 +178,7 @@ static int vcodec_vpu_send_msg(struct vdec_vpu_inst *vpu, void *msg, int len)
+ 		return err;
+ 	}
+ 
++	vpu->fw_refused = vpu->failure != 0;
+ 	return vpu->failure;
+ }
+ 
+diff --git a/drivers/media/platform/mediatek/vcodec/decoder/vdec_vpu_if.h b/drivers/media/platform/mediatek/vcodec/decoder/vdec_vpu_if.h
+index 57ed9b1f5..64035ee12 100644
+--- a/drivers/media/platform/mediatek/vcodec/decoder/vdec_vpu_if.h
++++ b/drivers/media/platform/mediatek/vcodec/decoder/vdec_vpu_if.h
+@@ -21,6 +21,9 @@ struct mtk_vcodec_dec_ctx;
+  * @inst_id	: if fw_abi_version >= 2, contains the instance ID to be given
+  *                in place of inst_addr in messages.
+  * @signaled    : 1 - Host has received ack message from VPU, 0 - not received
++ * @fw_refused  : the firmware answered the last message, with an error status
++ *                (not an IPI failure or timeout: set by the sender, so an ack
++ *                that comes after a timeout does not change it)
+  * @ctx         : context for v4l2 layer integration
+  * @wq          : wait queue to wait VPU message ack
+  * @handler     : ipi handler for each decoder
+@@ -37,6 +40,7 @@ struct vdec_vpu_inst {
+ 	uint32_t fw_abi_version;
+ 	uint32_t inst_id;
+ 	unsigned int signaled;
++	bool fw_refused;
+ 	struct mtk_vcodec_dec_ctx *ctx;
+ 	wait_queue_head_t wq;
+ 	mtk_vcodec_ipi_handler handler;
+diff --git a/drivers/media/platform/mediatek/vcodec/encoder/mtk_vcodec_enc.c b/drivers/media/platform/mediatek/vcodec/encoder/mtk_vcodec_enc.c
+index 0d4e94463..d21789c66 100644
+--- a/drivers/media/platform/mediatek/vcodec/encoder/mtk_vcodec_enc.c
++++ b/drivers/media/platform/mediatek/vcodec/encoder/mtk_vcodec_enc.c
+@@ -295,7 +295,8 @@ static int vidioc_try_fmt_out(struct mtk_vcodec_enc_ctx *ctx, struct v4l2_format
+ {
+ 	struct v4l2_pix_format_mplane *pix_fmt_mp = &f->fmt.pix_mp;
+ 	int tmp_w, tmp_h;
+-	unsigned int max_width, max_height;
++	unsigned int max_width, max_height, bpl;
++	unsigned int min_width = MTK_VENC_MIN_W, min_height = MTK_VENC_MIN_H;
+ 
+ 	pix_fmt_mp->field = V4L2_FIELD_NONE;
+ 
+@@ -307,8 +308,23 @@ static int vidioc_try_fmt_out(struct mtk_vcodec_enc_ctx *ctx, struct v4l2_format
+ 		max_height = MTK_VENC_HD_MAX_H;
+ 	}
+ 
+-	pix_fmt_mp->height = clamp(pix_fmt_mp->height, MTK_VENC_MIN_H, max_height);
+-	pix_fmt_mp->width = clamp(pix_fmt_mp->width, MTK_VENC_MIN_W, max_width);
++	/*
++	 * The MT8173 H.264 encoder also takes frames in portrait orientation,
++	 * the landscape limits turned by 90 degrees: MediaTek's own Android
++	 * software for it advertised the encoder as able to swap width and
++	 * height. Clients that rotate frames before encoding them rely on
++	 * that. Only known for its firmware without 4K support.
++	 */
++	if (ctx->dev->venc_pdata->h264_portrait &&
++	    !(ctx->dev->enc_capability & MTK_VENC_4K_CAPABILITY_ENABLE) &&
++	    ctx->q_data[MTK_Q_DATA_DST].fmt->fourcc == V4L2_PIX_FMT_H264 &&
++	    pix_fmt_mp->height > pix_fmt_mp->width) {
++		swap(max_width, max_height);
++		swap(min_width, min_height);
++	}
++
++	pix_fmt_mp->height = clamp(pix_fmt_mp->height, min_height, max_height);
++	pix_fmt_mp->width = clamp(pix_fmt_mp->width, min_width, max_width);
+ 
+ 	/* find next closer width align 16, height align 32, size align
+ 	 * 64 rectangle
+@@ -316,10 +332,10 @@ static int vidioc_try_fmt_out(struct mtk_vcodec_enc_ctx *ctx, struct v4l2_format
+ 	tmp_w = pix_fmt_mp->width;
+ 	tmp_h = pix_fmt_mp->height;
+ 	v4l_bound_align_image(&pix_fmt_mp->width,
+-			      MTK_VENC_MIN_W,
++			      min_width,
+ 			      max_width, 4,
+ 			      &pix_fmt_mp->height,
+-			      MTK_VENC_MIN_H,
++			      min_height,
+ 			      max_height, 5, 6);
+ 
+ 	if (pix_fmt_mp->width < tmp_w && (pix_fmt_mp->width + 16) <= max_width)
+@@ -334,28 +350,32 @@ static int vidioc_try_fmt_out(struct mtk_vcodec_enc_ctx *ctx, struct v4l2_format
+ 			  pix_fmt_mp->plane_fmt[0].sizeimage,
+ 			  pix_fmt_mp->plane_fmt[1].sizeimage);
+ 
++	/*
++	 * The hardware reads the luma plane with a pitch of the buffer width
++	 * given to the firmware, and the chroma planes with the matching pitch,
++	 * so a larger bytesperline can be honoured. It is aligned like the
++	 * width. Every plane is followed by padding the hardware may read.
++	 */
++	bpl = clamp(ALIGN(pix_fmt_mp->plane_fmt[0].bytesperline, 16),
++		    pix_fmt_mp->width, max_width);
++
+ 	pix_fmt_mp->num_planes = fmt->num_planes;
+ 	pix_fmt_mp->plane_fmt[0].sizeimage =
+-			pix_fmt_mp->width * pix_fmt_mp->height +
+-			((ALIGN(pix_fmt_mp->width, 16) * 2) * 16);
+-	pix_fmt_mp->plane_fmt[0].bytesperline = pix_fmt_mp->width;
++			bpl * pix_fmt_mp->height + bpl * 2 * 16;
++	pix_fmt_mp->plane_fmt[0].bytesperline = bpl;
+ 
+ 	if (pix_fmt_mp->num_planes == 2) {
+ 		pix_fmt_mp->plane_fmt[1].sizeimage =
+-			(pix_fmt_mp->width * pix_fmt_mp->height) / 2 +
+-			(ALIGN(pix_fmt_mp->width, 16) * 16);
++			(bpl * pix_fmt_mp->height) / 2 + bpl * 16;
+ 		pix_fmt_mp->plane_fmt[2].sizeimage = 0;
+-		pix_fmt_mp->plane_fmt[1].bytesperline =
+-						pix_fmt_mp->width;
++		pix_fmt_mp->plane_fmt[1].bytesperline = bpl;
+ 		pix_fmt_mp->plane_fmt[2].bytesperline = 0;
+ 	} else if (pix_fmt_mp->num_planes == 3) {
+ 		pix_fmt_mp->plane_fmt[1].sizeimage =
+ 		pix_fmt_mp->plane_fmt[2].sizeimage =
+-			(pix_fmt_mp->width * pix_fmt_mp->height) / 4 +
+-			((ALIGN(pix_fmt_mp->width, 16) / 2) * 16);
++			(bpl * pix_fmt_mp->height) / 4 + (bpl / 2) * 16;
+ 		pix_fmt_mp->plane_fmt[1].bytesperline =
+-			pix_fmt_mp->plane_fmt[2].bytesperline =
+-			pix_fmt_mp->width / 2;
++			pix_fmt_mp->plane_fmt[2].bytesperline = bpl / 2;
+ 	}
+ 
+ 	pix_fmt_mp->flags = 0;
+@@ -392,8 +412,8 @@ static void mtk_venc_set_param(struct mtk_vcodec_enc_ctx *ctx,
+ 	/* Config visible resolution */
+ 	param->width = q_data_src->visible_width;
+ 	param->height = q_data_src->visible_height;
+-	/* Config coded resolution */
+-	param->buf_width = q_data_src->coded_width;
++	/* Config coded resolution, the buffer width is the luma pitch */
++	param->buf_width = q_data_src->bytesperline[0];
+ 	param->buf_height = q_data_src->coded_height;
+ 	param->frm_rate = enc_params->framerate_num /
+ 			enc_params->framerate_denom;
+@@ -726,6 +746,9 @@ static int vidioc_encoder_cmd(struct file *file, void *priv,
+ 			mtk_v4l2_venc_dbg(1, ctx, "Capture stream is off. No need to flush.");
+ 			return 0;
+ 		}
++		/* already stopped by an earlier drain */
++		if (ctx->has_stopped)
++			return 0;
+ 		ctx->is_flushing = true;
+ 		v4l2_m2m_buf_queue(ctx->m2m_ctx, &ctx->empty_flush_buf.vb);
+ 		v4l2_m2m_try_schedule(ctx->m2m_ctx);
+@@ -733,6 +756,10 @@ static int vidioc_encoder_cmd(struct file *file, void *priv,
+ 
+ 	case V4L2_ENC_CMD_START:
+ 		vb2_clear_last_buffer_dequeued(dst_vq);
++		if (ctx->has_stopped) {
++			WRITE_ONCE(ctx->has_stopped, false);
++			v4l2_m2m_try_schedule(ctx->m2m_ctx);
++		}
+ 		break;
+ 
+ 	default:
+@@ -742,6 +769,17 @@ static int vidioc_encoder_cmd(struct file *file, void *priv,
+ 	return 0;
+ }
+ 
++static int vidioc_venc_subscribe_evt(struct v4l2_fh *fh,
++				     const struct v4l2_event_subscription *sub)
++{
++	switch (sub->type) {
++	case V4L2_EVENT_EOS:
++		return v4l2_event_subscribe(fh, sub, 2, NULL);
++	default:
++		return v4l2_ctrl_subscribe_event(fh, sub);
++	}
++}
++
+ const struct v4l2_ioctl_ops mtk_venc_ioctl_ops = {
+ 	.vidioc_streamon		= v4l2_m2m_ioctl_streamon,
+ 	.vidioc_streamoff		= v4l2_m2m_ioctl_streamoff,
+@@ -759,7 +797,7 @@ const struct v4l2_ioctl_ops mtk_venc_ioctl_ops = {
+ 	.vidioc_try_fmt_vid_cap_mplane	= vidioc_try_fmt_vid_cap_mplane,
+ 	.vidioc_try_fmt_vid_out_mplane	= vidioc_try_fmt_vid_out_mplane,
+ 	.vidioc_expbuf			= v4l2_m2m_ioctl_expbuf,
+-	.vidioc_subscribe_event		= v4l2_ctrl_subscribe_event,
++	.vidioc_subscribe_event		= vidioc_venc_subscribe_evt,
+ 	.vidioc_unsubscribe_event	= v4l2_event_unsubscribe,
+ 
+ 	.vidioc_s_parm			= vidioc_venc_s_parm,
+@@ -815,9 +853,18 @@ static int vb2ops_venc_buf_prepare(struct vb2_buffer *vb)
+ 	int i;
+ 
+ 	for (i = 0; i < q_data->fmt->num_planes; i++) {
+-		if (vb2_plane_size(vb, i) < q_data->sizeimage[i]) {
+-			mtk_v4l2_venc_err(ctx, "data will not fit into plane %d (%lu < %d)",
+-					  i, vb2_plane_size(vb, i), q_data->sizeimage[i]);
++		unsigned int offset = vb->planes[i].data_offset;
++		unsigned long size = vb2_plane_size(vb, i);
++
++		if (!IS_ALIGNED(offset, MTK_VENC_PLANE_ADDR_ALIGN)) {
++			mtk_v4l2_venc_err(ctx, "plane %d data offset %u is not %u-byte aligned",
++					  i, offset, MTK_VENC_PLANE_ADDR_ALIGN);
++			return -EINVAL;
++		}
++
++		if (offset > size || size - offset < q_data->sizeimage[i]) {
++			mtk_v4l2_venc_err(ctx, "data will not fit into plane %d (%lu - %u < %d)",
++					  i, size, offset, q_data->sizeimage[i]);
+ 			return -EINVAL;
+ 		}
+ 	}
+@@ -857,7 +904,7 @@ static int vb2ops_venc_start_streaming(struct vb2_queue *q, unsigned int count)
+ 	/* Once state turn into MTK_STATE_ABORT, we need stop_streaming
+ 	  * to clear it
+ 	  */
+-	if ((ctx->state == MTK_STATE_ABORT) || (ctx->state == MTK_STATE_FREE)) {
++	if (ctx->state == MTK_STATE_ABORT) {
+ 		ret = -EIO;
+ 		goto err_start_stream;
+ 	}
+@@ -871,6 +918,24 @@ static int vb2ops_venc_start_streaming(struct vb2_queue *q, unsigned int count)
+ 			return 0;
+ 	}
+ 
++	/*
++	 * The encoder instance is created when the coded format is set, and
++	 * released when both queues stop streaming. Create it here if the
++	 * client streams with the default coded format, or again after it
++	 * has stopped both queues.
++	 */
++	if (ctx->state == MTK_STATE_FREE) {
++		u32 fourcc = ctx->q_data[MTK_Q_DATA_DST].fmt->fourcc;
++
++		ret = venc_if_init(ctx, fourcc);
++		if (ret) {
++			mtk_v4l2_venc_err(ctx, "venc_if_init failed=%d, codec type=%x",
++					  ret, fourcc);
++			goto err_start_stream;
++		}
++		ctx->state = MTK_STATE_INIT;
++	}
++
+ 	mtk_venc_set_param(ctx, &param);
+ 	ret = venc_if_set_param(ctx, VENC_SET_PARAM_ENC, &param);
+ 	if (ret) {
+@@ -923,6 +988,14 @@ static void vb2ops_venc_stop_streaming(struct vb2_queue *q)
+ 
+ 	mtk_v4l2_venc_dbg(2, ctx, "[%d]-> type=%d", ctx->id, q->type);
+ 
++	/*
++	 * STREAMOFF of either queue restarts an encoder stopped by a drain.
++	 * vb2 forgets the LAST buffer of the CAPTURE queue when it stops.
++	 */
++	if (ctx->has_stopped && V4L2_TYPE_IS_OUTPUT(q->type))
++		vb2_clear_last_buffer_dequeued(v4l2_m2m_get_dst_vq(ctx->m2m_ctx));
++	WRITE_ONCE(ctx->has_stopped, false);
++
+ 	if (q->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
+ 		while ((dst_buf = v4l2_m2m_dst_buf_remove(ctx->m2m_ctx))) {
+ 			vb2_set_plane_payload(&dst_buf->vb2_buf, 0, 0);
+@@ -1021,9 +1094,11 @@ static int mtk_venc_encode_header(void *priv)
+ 			  ctx->id, dst_buf->vb2_buf.index, bs_buf.va,
+ 			  (u64)bs_buf.dma_addr, bs_buf.size);
+ 
++	ctx->bs_vb = &dst_buf->vb2_buf;
+ 	ret = venc_if_encode(ctx,
+ 			VENC_START_OPT_ENCODE_SEQUENCE_HEADER,
+ 			NULL, &bs_buf, &enc_result);
++	ctx->bs_vb = NULL;
+ 
+ 	if (ret) {
+ 		vb2_set_plane_payload(&dst_buf->vb2_buf, 0, 0);
+@@ -1145,18 +1220,35 @@ static void mtk_venc_worker(struct work_struct *work)
+ 	 * is dequeued.
+ 	 */
+ 	if (src_buf == &ctx->empty_flush_buf.vb) {
++		static const struct v4l2_event ev_eos = {
++			.type = V4L2_EVENT_EOS,
++		};
++
++		/*
++		 * The drain is complete: OUTPUT buffers queued from now on are
++		 * not encoded until the encoder is restarted.
++		 */
++		WRITE_ONCE(ctx->has_stopped, true);
+ 		vb2_set_plane_payload(&dst_buf->vb2_buf, 0, 0);
+ 		dst_buf->flags |= V4L2_BUF_FLAG_LAST;
+ 		v4l2_m2m_buf_done(dst_buf, VB2_BUF_STATE_DONE);
++		v4l2_event_queue_fh(&ctx->fh, &ev_eos);
+ 		v4l2_m2m_job_finish(ctx->dev->m2m_dev_enc, ctx->m2m_ctx);
+ 		return;
+ 	}
+ 
++	/*
++	 * A plane of an input frame starts data_offset bytes into its buffer,
++	 * so that the planes of one frame can share a single buffer.
++	 */
+ 	for (i = 0; i < src_buf->vb2_buf.num_planes ; i++) {
++		struct vb2_plane *plane = &src_buf->vb2_buf.planes[i];
++
+ 		frm_buf.fb_addr[i].dma_addr =
+-				vb2_dma_contig_plane_dma_addr(&src_buf->vb2_buf, i);
++				vb2_dma_contig_plane_dma_addr(&src_buf->vb2_buf, i) +
++				plane->data_offset;
+ 		frm_buf.fb_addr[i].size =
+-				(size_t)src_buf->vb2_buf.planes[i].length;
++				(size_t)(plane->length - plane->data_offset);
+ 	}
+ 	bs_buf.va = vb2_plane_vaddr(&dst_buf->vb2_buf, 0);
+ 	bs_buf.dma_addr = vb2_dma_contig_plane_dma_addr(&dst_buf->vb2_buf, 0);
+@@ -1168,8 +1260,10 @@ static void mtk_venc_worker(struct work_struct *work)
+ 			  (u64)frm_buf.fb_addr[1].dma_addr, frm_buf.fb_addr[1].size,
+ 			  (u64)frm_buf.fb_addr[2].dma_addr, frm_buf.fb_addr[2].size);
+ 
++	ctx->bs_vb = &dst_buf->vb2_buf;
+ 	ret = venc_if_encode(ctx, VENC_START_OPT_ENCODE_FRAME,
+ 			     &frm_buf, &bs_buf, &enc_result);
++	ctx->bs_vb = NULL;
+ 
+ 	dst_buf->vb2_buf.timestamp = src_buf->vb2_buf.timestamp;
+ 	dst_buf->timecode = src_buf->timecode;
+@@ -1221,6 +1315,10 @@ static int m2mops_venc_job_ready(void *m2m_priv)
+ 		return 0;
+ 	}
+ 
++	/* stopped after a drain, until restarted */
++	if (READ_ONCE(ctx->has_stopped))
++		return 0;
++
+ 	return 1;
+ }
+ 
+@@ -1395,6 +1493,11 @@ int mtk_vcodec_enc_queue_init(void *priv, struct vb2_queue *src_vq,
+ 	dst_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
+ 	dst_vq->lock		= &ctx->q_mutex;
+ 	dst_vq->dev		= &ctx->dev->plat_dev->dev;
++	/*
++	 * The CPU writes to the bitstream too (mtk_venc_bs_begin_cpu_access()):
++	 * syncing a DMA_FROM_DEVICE buffer for the device may discard that.
++	 */
++	dst_vq->bidirectional	= 1;
+ 
+ 	return vb2_queue_init(dst_vq);
+ }
+@@ -1415,6 +1518,68 @@ int mtk_venc_lock(struct mtk_vcodec_enc_ctx *ctx)
+ 	return 0;
+ }
+ 
++/**
++ * mtk_venc_bs_begin_cpu_access - begin CPU access to the bitstream buffer
++ * @ctx: the context, in venc_if_encode()
++ *
++ * The encoders finish some bitstreams with the CPU, through the kernel mapping
++ * of the CAPTURE buffer: the VP8 encoder moves the frame the hardware wrote
++ * behind the frame tag and header, the H.264 encoder appends the PPS to the SPS
++ * the hardware wrote and writes filler data and skipped frames. An imported
++ * DMABUF of an exporter that caches it, or a USERPTR buffer, is not coherent:
++ * the CPU only sees what the hardware wrote after its caches were invalidated,
++ * and what the CPU wrote only reaches the memory once they are cleaned. vb2
++ * does neither for a DMABUF, and for a USERPTR buffer only at QBUF and DQBUF.
++ *
++ * To be called after the hardware wrote to the buffer and before the CPU reads
++ * or writes it, and followed by mtk_venc_bs_end_cpu_access() once the CPU is
++ * done. The whole buffer is synced for reading and writing: a CPU write that
++ * does not cover whole cache lines also reads the rest of them. Coherent
++ * buffers (MMAP) need nothing and are not touched.
++ *
++ * Return: 0 on success, a negative error code otherwise.
++ */
++int mtk_venc_bs_begin_cpu_access(struct mtk_vcodec_enc_ctx *ctx)
++{
++	int ret;
++
++	if (WARN_ON(!ctx->bs_vb))
++		return -EINVAL;
++
++	ret = vb2_dma_contig_plane_begin_cpu_access(ctx->bs_vb, 0,
++						    DMA_BIDIRECTIONAL);
++	if (ret)
++		mtk_v4l2_venc_err(ctx, "[%d] CPU access to bitstream buffer %d: %d",
++				  ctx->id, ctx->bs_vb->index, ret);
++
++	return ret;
++}
++
++/**
++ * mtk_venc_bs_end_cpu_access - end CPU access to the bitstream buffer
++ * @ctx: the context, in venc_if_encode()
++ *
++ * Makes what the CPU wrote to the bitstream buffer visible to the hardware and
++ * to userspace. Ends the access begun by mtk_venc_bs_begin_cpu_access().
++ *
++ * Return: 0 on success, a negative error code otherwise.
++ */
++int mtk_venc_bs_end_cpu_access(struct mtk_vcodec_enc_ctx *ctx)
++{
++	int ret;
++
++	if (WARN_ON(!ctx->bs_vb))
++		return -EINVAL;
++
++	ret = vb2_dma_contig_plane_end_cpu_access(ctx->bs_vb, 0,
++						  DMA_BIDIRECTIONAL);
++	if (ret)
++		mtk_v4l2_venc_err(ctx, "[%d] ending CPU access to bitstream buffer %d: %d",
++				  ctx->id, ctx->bs_vb->index, ret);
++
++	return ret;
++}
++
+ void mtk_vcodec_enc_release(struct mtk_vcodec_enc_ctx *ctx)
+ {
+ 	int ret = venc_if_deinit(ctx);
+diff --git a/drivers/media/platform/mediatek/vcodec/encoder/mtk_vcodec_enc.h b/drivers/media/platform/mediatek/vcodec/encoder/mtk_vcodec_enc.h
+index 908d8179b..9fdb0351a 100644
+--- a/drivers/media/platform/mediatek/vcodec/encoder/mtk_vcodec_enc.h
++++ b/drivers/media/platform/mediatek/vcodec/encoder/mtk_vcodec_enc.h
+@@ -42,6 +42,8 @@ extern const struct v4l2_m2m_ops mtk_venc_m2m_ops;
+ 
+ int mtk_venc_unlock(struct mtk_vcodec_enc_ctx *ctx);
+ int mtk_venc_lock(struct mtk_vcodec_enc_ctx *ctx);
++int mtk_venc_bs_begin_cpu_access(struct mtk_vcodec_enc_ctx *ctx);
++int mtk_venc_bs_end_cpu_access(struct mtk_vcodec_enc_ctx *ctx);
+ int mtk_vcodec_enc_queue_init(void *priv, struct vb2_queue *src_vq,
+ 			      struct vb2_queue *dst_vq);
+ void mtk_vcodec_enc_release(struct mtk_vcodec_enc_ctx *ctx);
+diff --git a/drivers/media/platform/mediatek/vcodec/encoder/mtk_vcodec_enc_drv.c b/drivers/media/platform/mediatek/vcodec/encoder/mtk_vcodec_enc_drv.c
+index 3b8bb1f21..eb15eb89d 100644
+--- a/drivers/media/platform/mediatek/vcodec/encoder/mtk_vcodec_enc_drv.c
++++ b/drivers/media/platform/mediatek/vcodec/encoder/mtk_vcodec_enc_drv.c
+@@ -394,6 +394,7 @@ static const struct mtk_vcodec_enc_pdata mt8173_avc_pdata = {
+ 	.min_bitrate = 64,
+ 	.max_bitrate = 60000000,
+ 	.core_id = VENC_SYS,
++	.h264_portrait = true,
+ };
+ 
+ static const struct mtk_vcodec_enc_pdata mt8173_vp8_pdata = {
+diff --git a/drivers/media/platform/mediatek/vcodec/encoder/mtk_vcodec_enc_drv.h b/drivers/media/platform/mediatek/vcodec/encoder/mtk_vcodec_enc_drv.h
+index 0cddfa135..25eccddc3 100644
+--- a/drivers/media/platform/mediatek/vcodec/encoder/mtk_vcodec_enc_drv.h
++++ b/drivers/media/platform/mediatek/vcodec/encoder/mtk_vcodec_enc_drv.h
+@@ -29,6 +29,8 @@
+  * @num_output_formats: number of entries in output_formats
+  * @core_id: stand for h264 or vp8 encode index
+  * @uses_34bit: whether the encoder uses 34-bit iova
++ * @h264_portrait: whether the H.264 encoder takes portrait frames up to the
++ *		   landscape limits turned by 90 degrees
+  */
+ struct mtk_vcodec_enc_pdata {
+ 	bool uses_ext;
+@@ -40,6 +42,7 @@ struct mtk_vcodec_enc_pdata {
+ 	size_t num_output_formats;
+ 	u8 core_id;
+ 	bool uses_34bit;
++	bool h264_portrait;
+ };
+ 
+ /*
+@@ -116,6 +119,10 @@ struct mtk_enc_params {
+  * @encode_work: worker for the encoding
+  * @empty_flush_buf: a fake size-0 capture buffer that indicates flush. Used for encoder.
+  * @is_flushing: set to true if flushing is in progress.
++ * @has_stopped: set when a drain has completed: the encoder takes, but does
++ *		 not encode, new OUTPUT buffers until it is restarted.
++ * @bs_vb: the CAPTURE buffer the bitstream is written into, while
++ *	   venc_if_encode() runs; see mtk_venc_bs_begin_cpu_access()
+  *
+  * @colorspace: enum v4l2_colorspace; supplemental to pixelformat
+  * @ycbcr_enc: enum v4l2_ycbcr_encoding, Y'CbCr encoding
+@@ -150,6 +157,8 @@ struct mtk_vcodec_enc_ctx {
+ 	struct work_struct encode_work;
+ 	struct v4l2_m2m_buffer empty_flush_buf;
+ 	bool is_flushing;
++	bool has_stopped;
++	struct vb2_buffer *bs_vb;
+ 
+ 	enum v4l2_colorspace colorspace;
+ 	enum v4l2_ycbcr_encoding ycbcr_enc;
+diff --git a/drivers/media/platform/mediatek/vcodec/encoder/venc/venc_h264_if.c b/drivers/media/platform/mediatek/vcodec/encoder/venc/venc_h264_if.c
+index d2f4d732d..b616a669e 100644
+--- a/drivers/media/platform/mediatek/vcodec/encoder/venc/venc_h264_if.c
++++ b/drivers/media/platform/mediatek/vcodec/encoder/venc/venc_h264_if.c
+@@ -497,7 +497,14 @@ static int h264_encode_header(struct venc_h264_inst *inst,
+ 	if (ret)
+ 		return ret;
+ 
++	/* the hardware wrote the SPS into bs_buf, the CPU appends the PPS */
++	ret = mtk_venc_bs_begin_cpu_access(inst->ctx);
++	if (ret)
++		return ret;
+ 	memcpy(bs_buf->va + bs_size_sps, inst->pps_buf.va, bs_size_pps);
++	ret = mtk_venc_bs_end_cpu_access(inst->ctx);
++	if (ret)
++		return ret;
+ 	*bs_size = bs_size_sps + bs_size_pps;
+ 
+ 	return ret;
+@@ -543,9 +550,15 @@ static int h264_encode_frame(struct venc_h264_inst *inst,
+ 	 */
+ 	if (inst->vpu_inst.state == VEN_IPI_MSG_ENC_STATE_SKIP) {
+ 		*bs_size = inst->vpu_inst.bs_size;
++		ret = mtk_venc_bs_begin_cpu_access(ctx);
++		if (ret)
++			return ret;
+ 		memcpy(bs_buf->va,
+ 		       inst->work_bufs[VENC_H264_VPU_WORK_BUF_SKIP_FRAME].va,
+ 		       *bs_size);
++		ret = mtk_venc_bs_end_cpu_access(ctx);
++		if (ret)
++			return ret;
+ 		++inst->frm_cnt;
+ 		++inst->skip_frm_cnt;
+ 		return 0;
+@@ -673,8 +686,14 @@ static int h264_enc_encode(void *handle,
+ 			filler_sz = bs_alignment - hdr_sz_ext;
+ 			if (hdr_sz_ext + H264_FILLER_MARKER_SIZE > bs_alignment)
+ 				filler_sz += bs_alignment;
++			ret = mtk_venc_bs_begin_cpu_access(ctx);
++			if (ret)
++				goto encode_err;
+ 			h264_encode_filler(inst, bs_buf->va + hdr_sz,
+ 					   filler_sz);
++			ret = mtk_venc_bs_end_cpu_access(ctx);
++			if (ret)
++				goto encode_err;
+ 		}
+ 
+ 		tmp_bs_buf.va = bs_buf->va + hdr_sz + filler_sz;
+diff --git a/drivers/media/platform/mediatek/vcodec/encoder/venc/venc_vp8_if.c b/drivers/media/platform/mediatek/vcodec/encoder/venc/venc_vp8_if.c
+index f739fd5fa..3b8880c6e 100644
+--- a/drivers/media/platform/mediatek/vcodec/encoder/venc/venc_vp8_if.c
++++ b/drivers/media/platform/mediatek/vcodec/encoder/venc/venc_vp8_if.c
+@@ -232,6 +232,7 @@ static int vp8_enc_compose_one_frame(struct venc_vp8_inst *inst,
+ 	unsigned int ac_tag_size;
+ 	u8 ac_tag[MAX_AC_TAG_SIZE];
+ 	u32 tag;
++	int ret;
+ 
+ 	bs_frm_size = vp8_enc_read_reg(inst, VENC_BITSTREAM_FRAME_SIZE);
+ 	bs_hdr_len = vp8_enc_read_reg(inst, VENC_BITSTREAM_HEADER_LEN);
+@@ -269,12 +270,18 @@ static int vp8_enc_compose_one_frame(struct venc_vp8_inst *inst,
+ 	* (2) From the vp8 spec, there is no stuffing byte allowed between the
+ 	* ac tag, bitstream header and bitstream body.
+ 	*/
++	ret = mtk_venc_bs_begin_cpu_access(inst->ctx);
++	if (ret)
++		return ret;
+ 	memmove(bs_buf->va + bs_hdr_len + ac_tag_size,
+ 		bs_buf->va, bs_frm_size);
+ 	memcpy(bs_buf->va + ac_tag_size,
+ 	       inst->work_bufs[VENC_VP8_VPU_WORK_BUF_BS_HEADER].va,
+ 	       bs_hdr_len);
+ 	memcpy(bs_buf->va, ac_tag, ac_tag_size);
++	ret = mtk_venc_bs_end_cpu_access(inst->ctx);
++	if (ret)
++		return ret;
+ 	*bs_size = bs_frm_size + bs_hdr_len + ac_tag_size;
+ 
+ 	return 0;
+diff --git a/drivers/media/platform/mediatek/vcodec/encoder/venc_drv_if.h b/drivers/media/platform/mediatek/vcodec/encoder/venc_drv_if.h
+index 889440a43..a68e483c3 100644
+--- a/drivers/media/platform/mediatek/vcodec/encoder/venc_drv_if.h
++++ b/drivers/media/platform/mediatek/vcodec/encoder/venc_drv_if.h
+@@ -104,6 +104,12 @@ struct venc_frame_info {
+ 	unsigned int frm_type;		/* per frame update */
+ };
+ 
++/*
++ * The encoder firmware interface rejects input plane addresses that are not
++ * aligned to this many bytes (see vpu_enc_encode()).
++ */
++#define MTK_VENC_PLANE_ADDR_ALIGN	16U
++
+ /*
+  * struct venc_frm_buf - frame buffer information used in venc_if_encode()
+  * @fb_addr: plane frame buffer addresses
+diff --git a/drivers/media/platform/mediatek/vpu/mtk_vpu.c b/drivers/media/platform/mediatek/vpu/mtk_vpu.c
+index 94058333c..cfdd88c17 100644
+--- a/drivers/media/platform/mediatek/vpu/mtk_vpu.c
++++ b/drivers/media/platform/mediatek/vpu/mtk_vpu.c
+@@ -29,6 +29,8 @@
+ 
+ #define INIT_TIMEOUT_MS		2000U
+ #define IPI_TIMEOUT_MS		2000U
++/* how long a timed-out message may still keep the firmware busy */
++#define IPI_DRAIN_MS		6000U
+ #define VPU_IDLE_TIMEOUT_MS	1000U
+ #define VPU_FW_VER_LEN		16
+ 
+@@ -67,10 +69,12 @@
+ #define VPU_RA_REG		0x0068
+ #define VPU_WDT_REG		0x0084
+ 
+-#define SPM_POWERON_CONFIG_SET	0x0000
+-#define SPM_REGWR_CFG_KEY	(0x0b16U << 16)
+-#define SPM_REGWR_EN		BIT(0)
++/*
++ * SCPSYS (SPM) register that powers the TCM SRAM: one power-down bit per
++ * 32 KB bank of the 128 KB that PTCM and DTCM use.
++ */
+ #define SPM_MD32_SRAM_CON	0x02c8
++#define MD32_SRAM_PDN		GENMASK(3, 0)
+ 
+ /* vpu inter-processor communication interrupt */
+ #define VPU_IPC_INT		BIT(8)
+@@ -125,15 +129,18 @@ struct vpu_wdt_handler {
+ 	void *priv;
+ };
+ 
++/* any number of clients per reset id: both MT8173 encoders use VPU_RST_ENC */
++#define VPU_WDT_MAX_HANDLERS	8
++
+ /**
+  * struct vpu_wdt - VPU watchdog workqueue
+  *
+- * @handler:	VPU watchdog reset handler
++ * @handler:	VPU watchdog reset handlers, under vpu_mutex
+  * @ws:		workstruct for VPU watchdog
+  * @wq:		workqueue for VPU watchdog
+  */
+ struct vpu_wdt {
+-	struct vpu_wdt_handler handler[VPU_RST_MAX];
++	struct vpu_wdt_handler handler[VPU_WDT_MAX_HANDLERS];
+ 	struct work_struct ws;
+ 	struct workqueue_struct *wq;
+ };
+@@ -184,6 +191,26 @@ struct share_obj {
+ 	unsigned char share_buf[SHARE_BUF_SIZE];
+ };
+ 
++/**
++ * enum vpu_ipi_state - state of the message on one IPI id
++ *
++ * The firmware answers every message with exactly one reply on the same IPI
++ * id, in order, and a client has at most one message in flight per id. A
++ * reply carries no sequence number, so a reply that comes after its sender
++ * gave up must be recognised by the state of the id alone.
++ *
++ * @VPU_IPI_IDLE:	no message in flight, no reply expected
++ * @VPU_IPI_WAITING:	a message was sent and its sender waits for the reply
++ * @VPU_IPI_ACKED:	the reply came and was handed to the client
++ * @VPU_IPI_OWED:	the sender timed out, the reply is still to come
++ */
++enum vpu_ipi_state {
++	VPU_IPI_IDLE,
++	VPU_IPI_WAITING,
++	VPU_IPI_ACKED,
++	VPU_IPI_OWED,
++};
++
+ /**
+  * struct mtk_vpu - vpu driver data
+  * @extmem:		VPU extended memory information
+@@ -206,11 +233,13 @@ struct share_obj {
+  * @wdt_refcnt:		WDT reference count to make sure the watchdog can be
+  *			disabled if no other client is using VPU service
+  * @ack_wq:		The wait queue for each codec and mdp. When sleeping
+- *			processes wake up, they will check the condition
+- *			"ipi_id_ack" to run the corresponding action or
++ *			processes wake up, they will check the state of
++ *			their IPI to run the corresponding action or
+  *			go back to sleep.
+- * @ipi_id_ack:		The ACKs for registered IPI function sending
+- *			interrupt to VPU
++ * @ipi_lock:		protects @ipi_state, and serialises the IPI handlers
++ *			of the clients against the timeout of their sender
++ * @ipi_state:		for each IPI id, whether a message is in flight and
++ *			whether its reply is still to come
+  *
+  */
+ struct mtk_vpu {
+@@ -228,7 +257,8 @@ struct mtk_vpu {
+ 	struct mutex vpu_mutex; /* for protecting vpu data data structure */
+ 	u32 wdt_refcnt;
+ 	wait_queue_head_t ack_wq;
+-	bool ipi_id_ack[IPI_VPU_MAX];
++	spinlock_t ipi_lock; /* for ipi_state and the client IPI handlers */
++	enum vpu_ipi_state ipi_state[IPI_VPU_MAX];
+ };
+ 
+ static inline void vpu_cfg_writel(struct mtk_vpu *vpu, u32 val, u32 offset)
+@@ -317,13 +347,57 @@ int vpu_ipi_register(struct platform_device *pdev,
+ }
+ EXPORT_SYMBOL_GPL(vpu_ipi_register);
+ 
++static enum vpu_ipi_state vpu_ipi_get_state(struct mtk_vpu *vpu,
++					    enum ipi_id id)
++{
++	return READ_ONCE(vpu->ipi_state[id]);
++}
++
++/* After a reset or a new boot of the VPU, no reply is due on any IPI. */
++static void vpu_ipi_forget(struct mtk_vpu *vpu)
++{
++	unsigned long flags;
++	int id;
++
++	spin_lock_irqsave(&vpu->ipi_lock, flags);
++	for (id = 0; id < IPI_VPU_MAX; id++)
++		vpu->ipi_state[id] = VPU_IPI_IDLE;
++	spin_unlock_irqrestore(&vpu->ipi_lock, flags);
++	wake_up(&vpu->ack_wq);
++}
++
++/* Stop the firmware, as the watchdog does, and tell the clients. */
++static void vpu_reset(struct mtk_vpu *vpu)
++{
++	queue_work(vpu->wdt.wq, &vpu->wdt.ws);
++	flush_work(&vpu->wdt.ws);
++}
++
++/*
++ * The firmware may still be working on a message whose reply timed out, with
++ * hardware and buffers that the sender releases once vpu_ipi_send() returns.
++ * Keep the VPU clocked until the late reply has come. If it does not come,
++ * reset the VPU, which ends whatever the firmware was doing.
++ */
++static void vpu_ipi_drain(struct mtk_vpu *vpu, enum ipi_id id)
++{
++	if (wait_event_timeout(vpu->ack_wq,
++			       vpu_ipi_get_state(vpu, id) != VPU_IPI_OWED,
++			       msecs_to_jiffies(IPI_DRAIN_MS)))
++		return;
++
++	dev_err(vpu->dev, "vpu ipi %d: no late reply, resetting the VPU\n", id);
++	vpu_reset(vpu);
++}
++
+ int vpu_ipi_send(struct platform_device *pdev,
+ 		 enum ipi_id id, void *buf,
+ 		 unsigned int len)
+ {
+ 	struct mtk_vpu *vpu = platform_get_drvdata(pdev);
+ 	struct share_obj __iomem *send_obj = vpu->send_buf;
+-	unsigned long timeout;
++	unsigned long timeout, flags;
++	bool owed = false;
+ 	int ret = 0;
+ 
+ 	if (id <= IPI_VPU_INIT || id >= IPI_VPU_MAX ||
+@@ -343,8 +417,30 @@ int vpu_ipi_send(struct platform_device *pdev,
+ 		goto clock_disable;
+ 	}
+ 
++	/*
++	 * The reply to an earlier message that timed out may still come, while
++	 * its sender drains it. Wait for it, so that it cannot be taken for the
++	 * reply to this message.
++	 */
++	if (!wait_event_timeout(vpu->ack_wq,
++				vpu_ipi_get_state(vpu, id) != VPU_IPI_OWED,
++				msecs_to_jiffies(IPI_TIMEOUT_MS + IPI_DRAIN_MS))) {
++		dev_err(vpu->dev,
++			"vpu ipi %d: an earlier message is still unanswered\n",
++			id);
++		ret = -EBUSY;
++		goto clock_disable;
++	}
++
+ 	mutex_lock(&vpu->vpu_mutex);
+ 
++	/* a watchdog reset may have stopped the VPU while this waited */
++	if (!vpu_running(vpu)) {
++		dev_err(vpu->dev, "%s: VPU was reset while waiting\n", __func__);
++		ret = -EINVAL;
++		goto mut_unlock;
++	}
++
+ 	 /* Wait until VPU receives the last command */
+ 	timeout = jiffies + msecs_to_jiffies(IPI_TIMEOUT_MS);
+ 	do {
+@@ -360,7 +456,10 @@ int vpu_ipi_send(struct platform_device *pdev,
+ 	writel(len, &send_obj->len);
+ 	writel(id, &send_obj->id);
+ 
+-	vpu->ipi_id_ack[id] = false;
++	spin_lock_irqsave(&vpu->ipi_lock, flags);
++	vpu->ipi_state[id] = VPU_IPI_WAITING;
++	spin_unlock_irqrestore(&vpu->ipi_lock, flags);
++
+ 	/* send the command to VPU */
+ 	vpu_cfg_writel(vpu, 0x1, HOST_TO_VPU);
+ 
+@@ -368,12 +467,36 @@ int vpu_ipi_send(struct platform_device *pdev,
+ 
+ 	/* wait for VPU's ACK */
+ 	timeout = msecs_to_jiffies(IPI_TIMEOUT_MS);
+-	ret = wait_event_timeout(vpu->ack_wq, vpu->ipi_id_ack[id], timeout);
+-	vpu->ipi_id_ack[id] = false;
+-	if (ret == 0) {
+-		dev_err(vpu->dev, "vpu ipi %d ack time out !\n", id);
++	wait_event_timeout(vpu->ack_wq,
++			   vpu_ipi_get_state(vpu, id) != VPU_IPI_WAITING,
++			   timeout);
++
++	/*
++	 * Decide under the lock, so that a reply racing with the timeout is
++	 * either handed to the client before the sender returns, or dropped.
++	 */
++	spin_lock_irqsave(&vpu->ipi_lock, flags);
++	switch (vpu->ipi_state[id]) {
++	case VPU_IPI_ACKED:
++		vpu->ipi_state[id] = VPU_IPI_IDLE;
++		break;
++	case VPU_IPI_WAITING:
++		vpu->ipi_state[id] = VPU_IPI_OWED;
++		owed = true;
+ 		ret = -EIO;
++		break;
++	default:
++		/* the VPU was reset meanwhile: no reply will come */
++		ret = -EIO;
++		break;
++	}
++	spin_unlock_irqrestore(&vpu->ipi_lock, flags);
++
++	if (ret) {
++		dev_err(vpu->dev, "vpu ipi %d ack time out !\n", id);
+ 		vpu_dump_status(vpu);
++		if (owed)
++			vpu_ipi_drain(vpu, id);
+ 		goto clock_disable;
+ 	}
+ 	vpu_clock_disable(vpu);
+@@ -407,13 +530,17 @@ static void vpu_wdt_reset_func(struct work_struct *ws)
+ 	vpu->fw_loaded = false;
+ 	mutex_unlock(&vpu->vpu_mutex);
+ 	vpu_clock_disable(vpu);
++	vpu_ipi_forget(vpu);
+ 
+-	for (index = 0; index < VPU_RST_MAX; index++) {
++	/* under the mutex, so that a handler being unregistered is not running */
++	mutex_lock(&vpu->vpu_mutex);
++	for (index = 0; index < VPU_WDT_MAX_HANDLERS; index++) {
+ 		if (handler[index].reset_func) {
+ 			handler[index].reset_func(handler[index].priv);
+ 			dev_dbg(vpu->dev, "wdt handler func %d\n", index);
+ 		}
+ 	}
++	mutex_unlock(&vpu->vpu_mutex);
+ }
+ 
+ int vpu_wdt_reg_handler(struct platform_device *pdev,
+@@ -422,6 +549,7 @@ int vpu_wdt_reg_handler(struct platform_device *pdev,
+ {
+ 	struct mtk_vpu *vpu = platform_get_drvdata(pdev);
+ 	struct vpu_wdt_handler *handler;
++	int i, ret = 0;
+ 
+ 	if (!vpu) {
+ 		dev_err(&pdev->dev, "vpu device in not ready\n");
+@@ -430,20 +558,49 @@ int vpu_wdt_reg_handler(struct platform_device *pdev,
+ 
+ 	handler = vpu->wdt.handler;
+ 
+-	if (id < VPU_RST_MAX && wdt_reset) {
+-		dev_dbg(vpu->dev, "wdt register id %d\n", id);
+-		mutex_lock(&vpu->vpu_mutex);
+-		handler[id].reset_func = wdt_reset;
+-		handler[id].priv = priv;
+-		mutex_unlock(&vpu->vpu_mutex);
+-		return 0;
++	if (id >= VPU_RST_MAX || !wdt_reset) {
++		dev_err(vpu->dev, "register vpu wdt handler failed\n");
++		return -EINVAL;
+ 	}
+ 
+-	dev_err(vpu->dev, "register vpu wdt handler failed\n");
+-	return -EINVAL;
++	dev_dbg(vpu->dev, "wdt register id %d\n", id);
++	mutex_lock(&vpu->vpu_mutex);
++	for (i = 0; i < VPU_WDT_MAX_HANDLERS; i++)
++		if (handler[i].reset_func == wdt_reset && handler[i].priv == priv)
++			goto out;
++	for (i = 0; i < VPU_WDT_MAX_HANDLERS; i++)
++		if (!handler[i].reset_func) {
++			handler[i].reset_func = wdt_reset;
++			handler[i].priv = priv;
++			goto out;
++		}
++	ret = -ENOSPC;
++	dev_err(vpu->dev, "no room for another wdt handler\n");
++out:
++	mutex_unlock(&vpu->vpu_mutex);
++	return ret;
+ }
+ EXPORT_SYMBOL_GPL(vpu_wdt_reg_handler);
+ 
++void vpu_wdt_unreg_handler(struct platform_device *pdev, void *priv)
++{
++	struct mtk_vpu *vpu = platform_get_drvdata(pdev);
++	int i;
++
++	if (!vpu)
++		return;
++
++	mutex_lock(&vpu->vpu_mutex);
++	for (i = 0; i < VPU_WDT_MAX_HANDLERS; i++)
++		if (vpu->wdt.handler[i].reset_func &&
++		    vpu->wdt.handler[i].priv == priv) {
++			vpu->wdt.handler[i].reset_func = NULL;
++			vpu->wdt.handler[i].priv = NULL;
++		}
++	mutex_unlock(&vpu->vpu_mutex);
++}
++EXPORT_SYMBOL_GPL(vpu_wdt_unreg_handler);
++
+ unsigned int vpu_get_vdec_hw_capa(struct platform_device *pdev)
+ {
+ 	struct mtk_vpu *vpu = platform_get_drvdata(pdev);
+@@ -466,7 +623,7 @@ void *vpu_mapping_dm_addr(struct platform_device *pdev,
+ 	struct mtk_vpu *vpu = platform_get_drvdata(pdev);
+ 
+ 	if (!dtcm_dmem_addr ||
+-	    (dtcm_dmem_addr > (VPU_DTCM_SIZE + VPU_EXT_D_SIZE))) {
++	    (dtcm_dmem_addr >= (VPU_DTCM_SIZE + VPU_EXT_D_SIZE))) {
+ 		dev_err(vpu->dev, "invalid virtual data memory address\n");
+ 		return ERR_PTR(-EINVAL);
+ 	}
+@@ -598,6 +755,12 @@ int vpu_load_firmware(struct platform_device *pdev)
+ 
+ 	mutex_lock(&vpu->vpu_mutex);
+ 
++	/* another client may have loaded it while the mutex was dropped */
++	if (vpu->fw_loaded) {
++		ret = 0;
++		goto OUT_LOAD_FW;
++	}
++
+ 	run->signaled = false;
+ 	dev_dbg(vpu->dev, "firmware request\n");
+ 	/* Downloading program firmware to device*/
+@@ -614,23 +777,31 @@ int vpu_load_firmware(struct platform_device *pdev)
+ 		goto OUT_LOAD_FW;
+ 	}
+ 
+-	vpu->fw_loaded = true;
+-	/* boot up vpu */
++	/*
++	 * boot up vpu: a message sent to a firmware that then hung or was
++	 * reset may still be flagged, and is not for the new one
++	 */
++	vpu_ipi_forget(vpu);
++	vpu_cfg_writel(vpu, 0x0, HOST_TO_VPU);
+ 	vpu_cfg_writel(vpu, 0x1, VPU_RESET);
+ 
+ 	ret = wait_event_interruptible_timeout(run->wq,
+ 					       run->signaled,
+ 					       msecs_to_jiffies(INIT_TIMEOUT_MS)
+ 					       );
+-	if (ret == 0) {
+-		ret = -ETIME;
+-		dev_err(dev, "wait vpu initialization timeout!\n");
+-		goto OUT_LOAD_FW;
+-	} else if (-ERESTARTSYS == ret) {
+-		dev_err(dev, "wait vpu interrupted by a signal!\n");
++	if (ret <= 0) {
++		/* stop it, so that the next open tries again */
++		vpu_cfg_writel(vpu, 0x0, VPU_RESET);
++		if (ret == 0) {
++			ret = -ETIME;
++			dev_err(dev, "wait vpu initialization timeout!\n");
++		} else {
++			dev_err(dev, "wait vpu interrupted by a signal!\n");
++		}
+ 		goto OUT_LOAD_FW;
+ 	}
+ 
++	vpu->fw_loaded = true;
+ 	ret = 0;
+ 	dev_info(dev, "vpu is ready. Fw version %s\n", run->fw_ver);
+ 
+@@ -752,19 +923,55 @@ static void vpu_ipi_handler(struct mtk_vpu *vpu)
+ 	struct share_obj __iomem *rcv_obj = vpu->recv_buf;
+ 	struct vpu_ipi_desc *ipi_desc = vpu->ipi_desc;
+ 	unsigned char data[SHARE_BUF_SIZE];
+-	s32 id = readl(&rcv_obj->id);
++	u32 id = readl(&rcv_obj->id);
++	enum vpu_ipi_state state;
+ 
+ 	memcpy_fromio(data, rcv_obj->share_buf, sizeof(data));
+-	if (id < IPI_VPU_MAX && ipi_desc[id].handler) {
++	if (id >= IPI_VPU_MAX || !ipi_desc[id].handler) {
++		dev_err(vpu->dev, "No such ipi id = %d\n", id);
++		return;
++	}
++
++	/* The boot message is the one message that answers nothing. */
++	if (id == IPI_VPU_INIT) {
+ 		ipi_desc[id].handler(data, readl(&rcv_obj->len),
+ 				     ipi_desc[id].priv);
+-		if (id > IPI_VPU_INIT) {
+-			vpu->ipi_id_ack[id] = true;
+-			wake_up(&vpu->ack_wq);
+-		}
+-	} else {
+-		dev_err(vpu->dev, "No such ipi id = %d\n", id);
++		return;
++	}
++
++	/*
++	 * Only the reply to the message whose sender is still waiting goes to
++	 * the client. A late reply to a message that timed out describes a
++	 * request the client has given up on, possibly for an instance that
++	 * no longer exists: drop it. The client handler runs under ipi_lock,
++	 * so that the sender cannot time out and return while it runs.
++	 */
++	spin_lock(&vpu->ipi_lock);
++	state = vpu->ipi_state[id];
++	switch (state) {
++	case VPU_IPI_WAITING:
++		ipi_desc[id].handler(data, readl(&rcv_obj->len),
++				     ipi_desc[id].priv);
++		vpu->ipi_state[id] = VPU_IPI_ACKED;
++		break;
++	case VPU_IPI_OWED:
++		vpu->ipi_state[id] = VPU_IPI_IDLE;
++		break;
++	default:
++		break;
+ 	}
++	spin_unlock(&vpu->ipi_lock);
++
++	if (state == VPU_IPI_OWED)
++		dev_warn(vpu->dev,
++			 "vpu ipi %d: late reply to a timed-out message dropped\n",
++			 id);
++	else if (state != VPU_IPI_WAITING)
++		dev_warn_ratelimited(vpu->dev,
++				     "vpu ipi %d: reply without a message dropped\n",
++				     id);
++
++	wake_up(&vpu->ack_wq);
+ }
+ 
+ static int vpu_ipi_init(struct mtk_vpu *vpu)
+@@ -815,11 +1022,47 @@ static irqreturn_t vpu_irq_handler(int irq, void *priv)
+ #ifdef CONFIG_DEBUG_FS
+ static struct dentry *vpu_debugfs;
+ #endif
++/*
++ * Power the TCM SRAM. ChromeOS firmware leaves it on, other firmware leaves it
++ * powered down: then every write to the TCM is lost and the VPU boots from an
++ * SRAM full of zeros.
++ */
++static int vpu_sram_power_on(struct mtk_vpu *vpu)
++{
++	struct regmap *scpsys;
++	unsigned int val;
++	int ret;
++
++	scpsys = syscon_regmap_lookup_by_phandle_optional(vpu->dev->of_node,
++							  "mediatek,scpsys");
++	if (IS_ERR(scpsys))
++		return dev_err_probe(vpu->dev, PTR_ERR(scpsys),
++				     "cannot get the SCPSYS syscon\n");
++	if (!scpsys)
++		return 0;
++
++	ret = regmap_clear_bits(scpsys, SPM_MD32_SRAM_CON, MD32_SRAM_PDN);
++	if (ret)
++		return ret;
++
++	/* the SPM can lock its registers against the normal world */
++	ret = regmap_read(scpsys, SPM_MD32_SRAM_CON, &val);
++	if (ret)
++		return ret;
++	if (val & MD32_SRAM_PDN) {
++		dev_warn(vpu->dev,
++			 "TCM SRAM still powered down (0x%08x), SPM register writes locked?\n",
++			 val);
++		return -EIO;
++	}
++
++	return 0;
++}
++
+ static int mtk_vpu_probe(struct platform_device *pdev)
+ {
+ 	struct mtk_vpu *vpu;
+ 	struct device *dev;
+-	struct regmap *spm;
+ 	int ret = 0;
+ 
+ 	dev_dbg(&pdev->dev, "initialization\n");
+@@ -862,6 +1105,7 @@ static int mtk_vpu_probe(struct platform_device *pdev)
+ 	}
+ 	INIT_WORK(&vpu->wdt.ws, vpu_wdt_reset_func);
+ 	mutex_init(&vpu->vpu_mutex);
++	spin_lock_init(&vpu->ipi_lock);
+ 
+ 	ret = vpu_clock_enable(vpu);
+ 	if (ret) {
+@@ -869,19 +1113,9 @@ static int mtk_vpu_probe(struct platform_device *pdev)
+ 		goto workqueue_destroy;
+ 	}
+ 
+-	/*
+-	 * Stock MT8176 bootloaders leave MD32/VPU TCM SRAM powered down
+-	 * (SPM_MD32_SRAM_CON = 0xfff); clear bits [3:0] before TCM access.
+-	 */
+-	spm = syscon_regmap_lookup_by_compatible("mediatek,mt8173-scpsys");
+-	if (!IS_ERR(spm)) {
+-		regmap_write(spm, SPM_POWERON_CONFIG_SET,
+-			     SPM_REGWR_CFG_KEY | SPM_REGWR_EN);
+-		regmap_update_bits(spm, SPM_MD32_SRAM_CON, GENMASK(3, 0), 0);
+-	} else {
+-		dev_warn(dev, "scpsys regmap unavailable (%ld); assuming VPU SRAM is on\n",
+-			 PTR_ERR(spm));
+-	}
++	ret = vpu_sram_power_on(vpu);
++	if (ret)
++		goto disable_vpu_clk;
+ 
+ 	dev_dbg(dev, "vpu ipi init\n");
+ 	ret = vpu_ipi_init(vpu);
+diff --git a/drivers/media/platform/mediatek/vpu/mtk_vpu.h b/drivers/media/platform/mediatek/vpu/mtk_vpu.h
+index 44ab631ec..45a8a6998 100644
+--- a/drivers/media/platform/mediatek/vpu/mtk_vpu.h
++++ b/drivers/media/platform/mediatek/vpu/mtk_vpu.h
+@@ -102,10 +102,14 @@ int vpu_ipi_register(struct platform_device *pdev, enum ipi_id id,
+  * @buf:	the data buffer
+  * @len:	the data buffer length
+  *
+- * This function is thread-safe. When this function returns,
+- * VPU has received the data and starts the processing.
+- * When the processing completes, IPI handler registered
+- * by vpu_ipi_register will be called in interrupt context.
++ * This function is thread-safe. It waits for the reply of the VPU, which
++ * the IPI handler registered by vpu_ipi_register is called with, in
++ * interrupt context, before this function returns.
++ *
++ * A reply that does not come in time fails the message. The function then
++ * still waits for the firmware to finish with the message, so that the
++ * caller can release what the message described: it drops the late reply,
++ * or resets the VPU if none comes.
+  *
+  * Return: Return 0 if sending data successfully, otherwise it is failed.
+  **/
+@@ -132,7 +136,8 @@ struct platform_device *vpu_get_plat_device(struct platform_device *pdev);
+  * @priv:		the private data for reset function
+  * @id:			reset id
+  *
+- * Register a handler performing own tasks when vpu reset by watchdog
++ * Register a handler performing own tasks when vpu reset by watchdog.
++ * Several clients may register for the same reset id.
+  *
+  * Return: Return 0 if the handler is added successfully,
+  * otherwise it is failed.
+@@ -141,6 +146,16 @@ int vpu_wdt_reg_handler(struct platform_device *pdev,
+ 			void vpu_wdt_reset_func(void *priv),
+ 			void *priv, enum rst_id id);
+ 
++/**
++ * vpu_wdt_unreg_handler - unregister the VPU watchdog handlers of a client
++ *
++ * @pdev:	VPU platform device
++ * @priv:	the private data the handlers were registered with
++ *
++ * After this returns, none of those handlers runs or will run.
++ **/
++void vpu_wdt_unreg_handler(struct platform_device *pdev, void *priv);
++
+ /**
+  * vpu_get_vdec_hw_capa - get video decoder hardware capability
+  *
+diff --git a/include/media/videobuf2-dma-contig.h b/include/media/videobuf2-dma-contig.h
+index 5be313cbf..47f7eabbf 100644
+--- a/include/media/videobuf2-dma-contig.h
++++ b/include/media/videobuf2-dma-contig.h
+@@ -24,6 +24,12 @@ vb2_dma_contig_plane_dma_addr(struct vb2_buffer *vb, unsigned int plane_no)
+ 	return *addr;
+ }
+ 
++int vb2_dma_contig_plane_begin_cpu_access(struct vb2_buffer *vb,
++					  unsigned int plane_no,
++					  enum dma_data_direction dir);
++int vb2_dma_contig_plane_end_cpu_access(struct vb2_buffer *vb,
++					unsigned int plane_no,
++					enum dma_data_direction dir);
+ int vb2_dma_contig_set_max_seg_size(struct device *dev, unsigned int size);
+ static inline void vb2_dma_contig_clear_max_seg_size(struct device *dev) { }
+ 
+-- 
+2.56.1
+

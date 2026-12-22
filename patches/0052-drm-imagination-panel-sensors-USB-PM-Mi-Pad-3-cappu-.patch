@@ -1,0 +1,1164 @@
+From 0b0c7cd0c2f945c03e32d283c8f841307059fe4f Mon Sep 17 00:00:00 2001
+From: Todd Chamberlain <todd.r.chamberlain@gmail.com>
+Date: Tue, 22 Dec 2026 01:18:06 +0100
+Subject: [PATCH] drm/imagination, panel, sensors, USB, PM: Mi Pad 3 (cappu)
+ runtime fixes
+
+Wait for in-flight PowerVR jobs before unmapping closing file VMs,
+add NT35523 LP-11 NOP before reset, AK09916 fuse-ROM bypass, TPS65132
+voltage restore, MT6397 1968 RTC year base, edt-ft5x06 panel-follower
+support, bq24190/usb-conn-gpio/mtu3/mtk_wdt sleep and role-switch fixes.
+---
+ drivers/gpu/drm/imagination/pvr_context.c     | 69 +++++--------
+ drivers/gpu/drm/imagination/pvr_fw_trace.c    | 79 +++++++++++++++
+ drivers/gpu/drm/imagination/pvr_queue.c       | 37 +++++++
+ drivers/gpu/drm/imagination/pvr_queue.h       |  2 +
+ drivers/gpu/drm/panel/panel-novatek-nt35523.c | 21 +++-
+ drivers/iio/magnetometer/ak8975.c             | 45 ++++++---
+ drivers/input/touchscreen/edt-ft5x06.c        | 96 +++++++++++++++++--
+ drivers/power/supply/bq24190_charger.c        | 38 +++++++-
+ drivers/regulator/tps65132-regulator.c        | 50 +++++++++-
+ drivers/rtc/rtc-mt6397.c                      | 16 +++-
+ drivers/usb/common/usb-conn-gpio.c            | 10 +-
+ drivers/usb/mtu3/mtu3_core.c                  | 59 ++++++++++--
+ drivers/usb/mtu3/mtu3_dr.c                    | 15 +++
+ drivers/watchdog/mtk_wdt.c                    | 29 ++++++
+ 14 files changed, 477 insertions(+), 89 deletions(-)
+
+diff --git a/drivers/gpu/drm/imagination/pvr_context.c b/drivers/gpu/drm/imagination/pvr_context.c
+index bcea56104..c5085e333 100644
+--- a/drivers/gpu/drm/imagination/pvr_context.c
++++ b/drivers/gpu/drm/imagination/pvr_context.c
+@@ -435,42 +435,24 @@ pvr_context_destroy(struct pvr_file *pvr_file, u32 handle)
+ 	return 0;
+ }
+ 
+-#define PVR_CONTEXT_CLOSE_TIMEOUT_MS 500
++#define PVR_CONTEXT_CLOSE_WAIT_MS 1000
+ 
+-static bool pvr_context_has_running_jobs(struct pvr_context *ctx)
++static long pvr_context_wait_idle(struct pvr_context *ctx, long timeout)
+ {
+-	/* A hard reset has stopped its jobs. */
+ 	if (atomic_read(&ctx->faulty))
+-		return false;
++		return timeout;
+ 
+ 	switch (ctx->type) {
+ 	case DRM_PVR_CTX_TYPE_RENDER:
+-		return atomic_read(&ctx->queues.geometry->in_flight_job_count) ||
+-		       atomic_read(&ctx->queues.fragment->in_flight_job_count);
++		timeout = pvr_queue_wait_idle(ctx->queues.geometry, timeout);
++		return pvr_queue_wait_idle(ctx->queues.fragment, timeout);
+ 	case DRM_PVR_CTX_TYPE_COMPUTE:
+-		return atomic_read(&ctx->queues.compute->in_flight_job_count);
++		return pvr_queue_wait_idle(ctx->queues.compute, timeout);
+ 	case DRM_PVR_CTX_TYPE_TRANSFER_FRAG:
+-		return atomic_read(&ctx->queues.transfer->in_flight_job_count);
++		return pvr_queue_wait_idle(ctx->queues.transfer, timeout);
+ 	}
+ 
+-	return false;
+-}
+-
+-static bool pvr_file_has_running_jobs(struct pvr_file *pvr_file)
+-{
+-	struct pvr_device *pvr_dev = pvr_file->pvr_dev;
+-	struct pvr_context *ctx;
+-	bool running = false;
+-
+-	spin_lock(&pvr_dev->ctx_list_lock);
+-	list_for_each_entry(ctx, &pvr_file->contexts, file_link) {
+-		running = pvr_context_has_running_jobs(ctx);
+-		if (running)
+-			break;
+-	}
+-	spin_unlock(&pvr_dev->ctx_list_lock);
+-
+-	return running;
++	return timeout;
+ }
+ 
+ /**
+@@ -482,36 +464,33 @@ static bool pvr_file_has_running_jobs(struct pvr_file *pvr_file)
+  */
+ void pvr_destroy_contexts_for_file(struct pvr_file *pvr_file)
+ {
+-	unsigned long timeout;
+ 	struct pvr_device *pvr_dev = pvr_file->pvr_dev;
+-	struct pvr_context *ctx;
++	LIST_HEAD(pending);
++	struct pvr_context *ctx, *tmp;
+ 	unsigned long handle;
++	long timeout;
+ 
+ 	xa_for_each(&pvr_file->ctx_handles, handle, ctx)
+ 		pvr_context_destroy(pvr_file, handle);
+ 
+-	/* Contexts can share a VM, so wait for all of them before unmapping. */
+-	timeout = jiffies + msecs_to_jiffies(PVR_CONTEXT_CLOSE_TIMEOUT_MS);
+-	while (pvr_file_has_running_jobs(pvr_file) && time_before(jiffies, timeout))
+-		fsleep(USEC_PER_MSEC);
+-
+ 	spin_lock(&pvr_dev->ctx_list_lock);
+-	ctx = list_first_entry(&pvr_file->contexts, struct pvr_context, file_link);
+-
+-	while (!list_entry_is_head(ctx, &pvr_file->contexts, file_link)) {
++	list_for_each_entry_safe(ctx, tmp, &pvr_file->contexts, file_link) {
+ 		list_del_init(&ctx->file_link);
++		if (pvr_context_get_if_referenced(ctx))
++			list_add_tail(&ctx->file_link, &pending);
++	}
++	spin_unlock(&pvr_dev->ctx_list_lock);
+ 
+-		if (pvr_context_get_if_referenced(ctx)) {
+-			spin_unlock(&pvr_dev->ctx_list_lock);
+-
+-			pvr_vm_unmap_all(ctx->vm_ctx);
++	/* Contexts can share a VM, so wait for all of them before unmapping. */
++	timeout = msecs_to_jiffies(PVR_CONTEXT_CLOSE_WAIT_MS);
++	list_for_each_entry(ctx, &pending, file_link)
++		timeout = pvr_context_wait_idle(ctx, timeout);
+ 
+-			pvr_context_put(ctx);
+-			spin_lock(&pvr_dev->ctx_list_lock);
+-		}
+-		ctx = list_first_entry(&pvr_file->contexts, struct pvr_context, file_link);
++	list_for_each_entry_safe(ctx, tmp, &pending, file_link) {
++		list_del_init(&ctx->file_link);
++		pvr_vm_unmap_all(ctx->vm_ctx);
++		pvr_context_put(ctx);
+ 	}
+-	spin_unlock(&pvr_dev->ctx_list_lock);
+ }
+ 
+ /**
+diff --git a/drivers/gpu/drm/imagination/pvr_fw_trace.c b/drivers/gpu/drm/imagination/pvr_fw_trace.c
+index ebd8c4e2f..03c408859 100644
+--- a/drivers/gpu/drm/imagination/pvr_fw_trace.c
++++ b/drivers/gpu/drm/imagination/pvr_fw_trace.c
+@@ -3,6 +3,7 @@
+ 
+ #include "pvr_device.h"
+ #include "pvr_gem.h"
++#include "pvr_rogue_cr_defs.h"
+ #include "pvr_rogue_fwif.h"
+ #include "pvr_rogue_fwif_sf.h"
+ #include "pvr_fw_trace.h"
+@@ -16,6 +17,8 @@
+ #include <linux/dcache.h>
+ #include <linux/debugfs.h>
+ #include <linux/moduleparam.h>
++#include <linux/pm_runtime.h>
++#include <linux/seq_file.h>
+ #include <linux/sysfs.h>
+ #include <linux/types.h>
+ 
+@@ -537,6 +540,81 @@ static int pvr_fw_trace_mask_set(void *data, u64 value)
+ DEFINE_DEBUGFS_ATTRIBUTE(pvr_fw_trace_mask_fops, pvr_fw_trace_mask_get,
+ 			 pvr_fw_trace_mask_set, "0x%08llx\n");
+ 
++/*
++ * A text snapshot of what the firmware and the host each think is going on, for
++ * looking at a GPU that has stopped finishing jobs: firmware power state and
++ * hardware-recovery bookkeeping, how far each side has got in the command
++ * buffers they share, and the interrupt state of the core if it is powered.
++ */
++static int pvr_fw_status_show(struct seq_file *s, void *data)
++{
++	static const char *const dm_names[] = { "gp", "tdm", "geom", "frag", "cdm" };
++	struct pvr_device *pvr_dev = s->private;
++	struct device *dev = from_pvr_device(pvr_dev)->dev;
++	struct pvr_fw_device *fw_dev = &pvr_dev->fw_dev;
++	struct rogue_fwif_sysdata *sysdata = fw_dev->fwif_sysdata;
++	struct rogue_fwif_osdata *osdata = fw_dev->fwif_osdata;
++	struct rogue_fwif_hwrinfobuf *hwr;
++
++	seq_printf(s, "runtime_pm: %s usage %d lost %d\n",
++		   pm_runtime_status_suspended(dev) ? "suspended" : "active",
++		   atomic_read(&dev->power.usage_count), pvr_dev->lost);
++	seq_printf(s, "fw: initialised %d pow_state %u hwr_state_flags 0x%x fw_faults %u\n",
++		   READ_ONCE(fw_dev->initialised), READ_ONCE(sysdata->pow_state),
++		   READ_ONCE(sysdata->hwr_state_flags), READ_ONCE(sysdata->fw_faults));
++	seq_printf(s, "fw: interrupt_count %u %u kccb_cmds_executed %u\n",
++		   READ_ONCE(osdata->interrupt_count[0]), READ_ONCE(osdata->interrupt_count[1]),
++		   READ_ONCE(osdata->kccb_cmds_executed));
++	seq_printf(s, "kccb: write %u read %u; fwccb: write %u read %u\n",
++		   READ_ONCE(pvr_dev->kccb.ccb.ctrl->write_offset),
++		   READ_ONCE(pvr_dev->kccb.ccb.ctrl->read_offset),
++		   READ_ONCE(pvr_dev->fwccb.ctrl->write_offset),
++		   READ_ONCE(pvr_dev->fwccb.ctrl->read_offset));
++	seq_printf(s, "watchdog: old_kccb_cmds_executed %u stall_count %u\n",
++		   pvr_dev->watchdog.old_kccb_cmds_executed, pvr_dev->watchdog.kccb_stall_count);
++	for (u32 dm = 0; dm < ARRAY_SIZE(dm_names); dm++)
++		seq_printf(s, "dm %s: hwr_recovery_flags 0x%x\n", dm_names[dm],
++			   READ_ONCE(sysdata->hwr_recovery_flags[dm]));
++
++	hwr = pvr_fw_object_vmap(fw_dev->mem.hwrinfobuf_obj);
++	if (!IS_ERR(hwr)) {
++		seq_printf(s, "hwr: counter %u write_index %u\n", hwr->hwr_counter, hwr->write_index);
++		for (u32 dm = 0; dm < ARRAY_SIZE(dm_names); dm++)
++			seq_printf(s, "hwr dm %s: locked_up %u overran %u recovered %u false_detect %u\n",
++				   dm_names[dm], hwr->hwr_dm_locked_up_count[dm],
++				   hwr->hwr_dm_overran_count[dm], hwr->hwr_dm_recovered_count[dm],
++				   hwr->hwr_dm_false_detect_count[dm]);
++		for (u32 i = 0; i < ROGUE_FWIF_HWINFO_MAX; i++) {
++			const struct rogue_hwrinfo *info = &hwr->hwr_info[i];
++
++			if (!info->hwr_number)
++				continue;
++			seq_printf(s, "hwr[%u]: number %u type %u dm %u pid %u frame %u event_status 0x%x recovery_flags 0x%x cr_timer %llu kick %llu reset %llu..%llu\n",
++				   i, info->hwr_number, info->hwr_type, info->dm, info->pid,
++				   info->frame_num, info->event_status, info->hwr_recovery_flags,
++				   info->cr_timer, info->cr_time_of_kick,
++				   info->cr_time_hw_reset_start, info->cr_time_hw_reset_finish);
++		}
++		pvr_fw_object_vunmap(fw_dev->mem.hwrinfobuf_obj);
++	}
++
++	if (pm_runtime_get_if_active(dev) > 0) {
++		seq_printf(s, "cr: event_status 0x%x meta_irq_status 0x%x meta_irq_enable 0x%x sidekick_idle 0x%x clk_status 0x%llx timer %llu\n",
++			   pvr_cr_read32(pvr_dev, ROGUE_CR_EVENT_STATUS),
++			   pvr_cr_read32(pvr_dev, ROGUE_CR_META_SP_MSLVIRQSTATUS),
++			   pvr_cr_read32(pvr_dev, ROGUE_CR_META_SP_MSLVIRQENABLE),
++			   pvr_cr_read32(pvr_dev, ROGUE_CR_SIDEKICK_IDLE),
++			   pvr_cr_read64(pvr_dev, ROGUE_CR_CLK_STATUS),
++			   pvr_cr_read64(pvr_dev, ROGUE_CR_TIMER));
++		pm_runtime_put(dev);
++	} else {
++		seq_puts(s, "cr: not powered\n");
++	}
++
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(pvr_fw_status);
++
+ void
+ pvr_fw_trace_debugfs_init(struct pvr_device *pvr_dev, struct dentry *dir)
+ {
+@@ -559,4 +637,5 @@ pvr_fw_trace_debugfs_init(struct pvr_device *pvr_dev, struct dentry *dir)
+ 
+ 	debugfs_create_file("trace_mask", 0600, dir, pvr_dev,
+ 			    &pvr_fw_trace_mask_fops);
++	debugfs_create_file("status", 0400, dir, pvr_dev, &pvr_fw_status_fops);
+ }
+diff --git a/drivers/gpu/drm/imagination/pvr_queue.c b/drivers/gpu/drm/imagination/pvr_queue.c
+index 178bb042d..515401237 100644
+--- a/drivers/gpu/drm/imagination/pvr_queue.c
++++ b/drivers/gpu/drm/imagination/pvr_queue.c
+@@ -1495,6 +1495,43 @@ void pvr_queue_kill(struct pvr_queue *queue)
+ 	queue->last_queued_job_scheduled_fence = NULL;
+ }
+ 
++/**
++ * pvr_queue_wait_idle() - Wait for the jobs a queue has handed to the FW.
++ * @queue: Queue to wait on.
++ * @timeout: Time to wait at most, in jiffies.
++ *
++ * Jobs of a queue finish in the order they were submitted, so this waits for
++ * the done fence of the last job in the scheduler's pending list. A killed
++ * queue takes no new jobs (pvr_queue_kill()), but those already submitted to
++ * the CCCB still run.
++ *
++ * Return: the time left of @timeout, 0 if it ran out.
++ */
++long pvr_queue_wait_idle(struct pvr_queue *queue, long timeout)
++{
++	struct dma_fence *fence = NULL;
++	struct pvr_job *job;
++	long ret;
++
++	if (!queue)
++		return timeout;
++
++	spin_lock(&queue->scheduler.job_list_lock);
++	job = list_last_entry_or_null(&queue->scheduler.pending_list, struct pvr_job,
++				      base.list);
++	if (job && job->done_fence)
++		fence = dma_fence_get(job->done_fence);
++	spin_unlock(&queue->scheduler.job_list_lock);
++
++	if (!fence)
++		return timeout;
++
++	ret = dma_fence_wait_timeout(fence, false, timeout);
++	dma_fence_put(fence);
++
++	return ret > 0 ? ret : 0;
++}
++
+ /**
+  * pvr_queue_destroy() - Destroy a queue.
+  * @queue: The queue to destroy.
+diff --git a/drivers/gpu/drm/imagination/pvr_queue.h b/drivers/gpu/drm/imagination/pvr_queue.h
+index d46e9bb7b..2f689fabd 100644
+--- a/drivers/gpu/drm/imagination/pvr_queue.h
++++ b/drivers/gpu/drm/imagination/pvr_queue.h
+@@ -171,6 +171,8 @@ struct pvr_queue *pvr_queue_create(struct pvr_context *ctx,
+ 
+ void pvr_queue_kill(struct pvr_queue *queue);
+ 
++long pvr_queue_wait_idle(struct pvr_queue *queue, long timeout);
++
+ void pvr_queue_destroy(struct pvr_queue *queue, bool cleanup_queue_entity);
+ 
+ void pvr_queue_process(struct pvr_queue *queue);
+diff --git a/drivers/gpu/drm/panel/panel-novatek-nt35523.c b/drivers/gpu/drm/panel/panel-novatek-nt35523.c
+index 3e66ffad0..849738a9e 100644
+--- a/drivers/gpu/drm/panel/panel-novatek-nt35523.c
++++ b/drivers/gpu/drm/panel/panel-novatek-nt35523.c
+@@ -75,6 +75,14 @@ static int nt35523_power_on(struct nt35523 *ctx)
+ 	}
+ 	msleep(26);
+ 
++	/* Send a NOP so both links are in LP-11 before releasing reset. */
++	ret = mipi_dsi_dcs_nop(ctx->dsi);
++	if (ret < 0) {
++		dev_err(dev, "NOP before reset: %d\n", ret);
++		goto err_vsn;
++	}
++	usleep_range(1000, 2000);
++
+ 	nt35523_reset(ctx, 0);
+ 	msleep(12);
+ 	nt35523_reset(ctx, 1);
+@@ -84,6 +92,8 @@ static int nt35523_power_on(struct nt35523 *ctx)
+ 
+ 	return 0;
+ 
++err_vsn:
++	regulator_disable(ctx->vsn);
+ err_vsp:
+ 	regulator_disable(ctx->vsp);
+ err_vddio:
+@@ -169,9 +179,9 @@ static const struct drm_display_mode nt35523_mode = {
+ 	.hsync_end = 1536 + 424 + 10,
+ 	.htotal = 1536 + 424 + 10 + 140,
+ 	.vdisplay = 2048,
+-	.vsync_start = 2048 + 14,
+-	.vsync_end = 2048 + 14 + 2,
+-	.vtotal = 2048 + 14 + 2 + 8,
++	.vsync_start = 2048 + 23,
++	.vsync_end = 2048 + 23 + 2,
++	.vtotal = 2048 + 23 + 2 + 8,
+ 	.width_mm = 120,
+ 	.height_mm = 160,
+ 	.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
+@@ -179,6 +189,9 @@ static const struct drm_display_mode nt35523_mode = {
+ 
+ static int nt35523_get_modes(struct drm_panel *panel, struct drm_connector *connector)
+ {
++	/* RGB888 on the links: lets the host dither its wider pipeline down to 8 bits */
++	connector->display_info.bpc = 8;
++
+ 	return drm_connector_helper_get_modes_fixed(connector, &nt35523_mode);
+ }
+ 
+@@ -254,7 +267,7 @@ static int nt35523_probe(struct mipi_dsi_device *dsi)
+ 	dsi->lanes = 4;
+ 	dsi->format = MIPI_DSI_FMT_RGB888;
+ 	dsi->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_BURST |
+-			  MIPI_DSI_MODE_LPM;
++			  MIPI_DSI_MODE_LPM | MIPI_DSI_CLOCK_NON_CONTINUOUS;
+ 
+ 	/* the host must have the lanes in LP-11 before reset is released */
+ 	ctx->panel.prepare_prev_first = true;
+diff --git a/drivers/iio/magnetometer/ak8975.c b/drivers/iio/magnetometer/ak8975.c
+index cc5be1fa9..48fa824d6 100644
+--- a/drivers/iio/magnetometer/ak8975.c
++++ b/drivers/iio/magnetometer/ak8975.c
+@@ -195,6 +195,14 @@ static long ak09912_raw_to_gauss(u16 data)
+ 	return (((long)data + 128) * 1500) / 256;
+ }
+ 
++/*
++ * AK09916 has no fuse ROM; sensitivity is a fixed 0.15 uT/LSB (ASA = 128).
++ */
++static long ak09916_raw_to_gauss(u16 data)
++{
++	return 1500;
++}
++
+ /* Compatible Asahi Kasei Compass parts */
+ enum asahi_compass_chipset {
+ 	AK8975,
+@@ -239,6 +247,8 @@ enum ak_chan_index {
+ 
+ struct ak_def {
+ 	enum asahi_compass_chipset type;
++	/* the part keeps sensitivity adjustment (ASA) values in a fuse ROM */
++	bool has_fuse_rom;
+ 	long (*raw_to_gauss)(u16 data);
+ 	u16 range;
+ 	u8 ctrl_regs[REGS_END];
+@@ -250,6 +260,7 @@ struct ak_def {
+ static const struct ak_def ak_def_array[] = {
+ 	[AK8975] = {
+ 		.type = AK8975,
++		.has_fuse_rom = true,
+ 		.raw_to_gauss = ak8975_raw_to_gauss,
+ 		.range = 4096,
+ 		.ctrl_regs = {
+@@ -275,6 +286,7 @@ static const struct ak_def ak_def_array[] = {
+ 	},
+ 	[AK8963] = {
+ 		.type = AK8963,
++		.has_fuse_rom = true,
+ 		.raw_to_gauss = ak8963_09911_raw_to_gauss,
+ 		.range = 8190,
+ 		.ctrl_regs = {
+@@ -300,6 +312,7 @@ static const struct ak_def ak_def_array[] = {
+ 	},
+ 	[AK09911] = {
+ 		.type = AK09911,
++		.has_fuse_rom = true,
+ 		.raw_to_gauss = ak8963_09911_raw_to_gauss,
+ 		.range = 8192,
+ 		.ctrl_regs = {
+@@ -325,6 +338,7 @@ static const struct ak_def ak_def_array[] = {
+ 	},
+ 	[AK09912] = {
+ 		.type = AK09912,
++		.has_fuse_rom = true,
+ 		.raw_to_gauss = ak09912_raw_to_gauss,
+ 		.range = 32752,
+ 		.ctrl_regs = {
+@@ -350,7 +364,7 @@ static const struct ak_def ak_def_array[] = {
+ 	},
+ 	[AK09916] = {
+ 		.type = AK09916,
+-		.raw_to_gauss = ak09912_raw_to_gauss,
++		.raw_to_gauss = ak09916_raw_to_gauss,
+ 		.range = 32752,
+ 		.ctrl_regs = {
+ 			AK09912_REG_ST1,
+@@ -378,6 +392,7 @@ static const struct ak_def ak_def_array[] = {
+ 		 * unknown id messages.
+ 		 */
+ 		.type = AK09918,
++		.has_fuse_rom = true,
+ 		.raw_to_gauss = ak09912_raw_to_gauss,
+ 		.range = 32752,
+ 		.ctrl_regs = {
+@@ -611,20 +626,22 @@ static int ak8975_setup(struct ak8975_data *data)
+ 	struct device *dev = &client->dev;
+ 	int ret;
+ 
+-	/* Write the fused rom access mode. */
+-	ret = ak8975_set_mode(data, FUSE_ROM);
+-	if (ret < 0)
+-		return dev_err_probe(dev, ret, "Error in setting fuse access mode\n");
++	if (data->def->has_fuse_rom) {
++		/* Write the fused rom access mode. */
++		ret = ak8975_set_mode(data, FUSE_ROM);
++		if (ret < 0)
++			return dev_err_probe(dev, ret, "Error in setting fuse access mode\n");
+ 
+-	/* Get asa data and store in the device data. */
+-	ret = i2c_smbus_read_i2c_block_data_or_emulated(client,
+-							data->def->ctrl_regs[ASA_BASE],
+-							sizeof(data->asa),
+-							data->asa);
+-	if (ret < 0)
+-		return dev_err_probe(dev, ret, "Not able to read asa data\n");
+-	if (ret != sizeof(data->asa))
+-		return dev_err_probe(dev, -EIO, "Error reading asa data\n");
++		/* Get asa data and store in the device data. */
++		ret = i2c_smbus_read_i2c_block_data_or_emulated(client,
++								data->def->ctrl_regs[ASA_BASE],
++								sizeof(data->asa),
++								data->asa);
++		if (ret < 0)
++			return dev_err_probe(dev, ret, "Not able to read asa data\n");
++		if (ret != sizeof(data->asa))
++			return dev_err_probe(dev, -EIO, "Error reading asa data\n");
++	}
+ 
+ 	/* After reading fuse ROM data set power-down mode */
+ 	ret = ak8975_set_mode(data, POWER_DOWN);
+diff --git a/drivers/input/touchscreen/edt-ft5x06.c b/drivers/input/touchscreen/edt-ft5x06.c
+index 6a315dc3c..fc23c338a 100644
+--- a/drivers/input/touchscreen/edt-ft5x06.c
++++ b/drivers/input/touchscreen/edt-ft5x06.c
+@@ -14,6 +14,7 @@
+  *    http://www.glyn.com/Products/Displays
+  */
+ 
++#include <drm/drm_panel.h>
+ #include <linux/debugfs.h>
+ #include <linux/delay.h>
+ #include <linux/gpio/consumer.h>
+@@ -25,6 +26,7 @@
+ #include <linux/irq.h>
+ #include <linux/kernel.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/property.h>
+ #include <linux/ratelimit.h>
+ #include <linux/regmap.h>
+@@ -158,6 +160,11 @@ struct edt_ft5x06_ts_data {
+ 	u32 vkey_x[EDT_MAX_VKEYS];
+ 	u32 vkey_codes[EDT_MAX_VKEYS];
+ 	u32 slot_vkey[EDT_MAX_SLOTS];
++
++	struct drm_panel_follower panel_follower;
++	bool is_panel_follower;
++	bool suspended;
++	struct mutex suspend_lock;
+ };
+ 
+ struct edt_i2c_chip_data {
+@@ -1221,6 +1228,8 @@ static void edt_ft5x06_disable_regulators(void *arg)
+ 	regulator_disable(data->iovcc);
+ }
+ 
++static const struct drm_panel_follower_funcs edt_ft5x06_panel_follower_funcs;
++
+ static int edt_ft5x06_ts_probe(struct i2c_client *client)
+ {
+ 	const struct i2c_device_id *id = i2c_client_get_device_id(client);
+@@ -1432,10 +1441,22 @@ static int edt_ft5x06_ts_probe(struct i2c_client *client)
+ 		return error;
+ 	}
+ 
++	mutex_init(&tsdata->suspend_lock);
++
+ 	error = input_register_device(input);
+ 	if (error)
+ 		return error;
+ 
++	if (drm_is_panel_follower(&client->dev)) {
++		tsdata->panel_follower.funcs = &edt_ft5x06_panel_follower_funcs;
++		error = drm_panel_add_follower(&client->dev,
++					       &tsdata->panel_follower);
++		if (error)
++			return dev_err_probe(&client->dev, error,
++					     "Failed to register panel follower\n");
++		tsdata->is_panel_follower = true;
++	}
++
+ 	edt_ft5x06_ts_prepare_debugfs(tsdata);
+ 
+ 	dev_dbg(&client->dev,
+@@ -1451,21 +1472,27 @@ static void edt_ft5x06_ts_remove(struct i2c_client *client)
+ {
+ 	struct edt_ft5x06_ts_data *tsdata = i2c_get_clientdata(client);
+ 
++	if (tsdata->is_panel_follower)
++		drm_panel_remove_follower(&tsdata->panel_follower);
++
+ 	edt_ft5x06_ts_teardown_debugfs(tsdata);
+ }
+ 
+-static int edt_ft5x06_ts_suspend(struct device *dev)
++static int edt_ft5x06_do_suspend(struct device *dev)
+ {
+ 	struct i2c_client *client = to_i2c_client(dev);
+ 	struct edt_ft5x06_ts_data *tsdata = i2c_get_clientdata(client);
+ 	struct gpio_desc *reset_gpio = tsdata->reset_gpio;
+ 	int ret;
+ 
+-	if (device_may_wakeup(dev))
++	if (tsdata->suspend_mode == EDT_PMODE_NOT_SUPPORTED)
+ 		return 0;
+ 
+-	if (tsdata->suspend_mode == EDT_PMODE_NOT_SUPPORTED)
++	mutex_lock(&tsdata->suspend_lock);
++	if (tsdata->suspended) {
++		mutex_unlock(&tsdata->suspend_lock);
+ 		return 0;
++	}
+ 
+ 	if (tsdata->num_vkeys)
+ 		edt_ft5x06_release_vkeys(tsdata);
+@@ -1476,8 +1503,11 @@ static int edt_ft5x06_ts_suspend(struct device *dev)
+ 	if (ret)
+ 		dev_warn(dev, "Failed to set hibernate mode\n");
+ 
+-	if (tsdata->suspend_mode == EDT_PMODE_HIBERNATE)
++	if (tsdata->suspend_mode == EDT_PMODE_HIBERNATE) {
++		tsdata->suspended = true;
++		mutex_unlock(&tsdata->suspend_lock);
+ 		return 0;
++	}
+ 
+ 	/*
+ 	 * Power-off according the datasheet. Cut the power may leaf the irq
+@@ -1497,20 +1527,33 @@ static int edt_ft5x06_ts_suspend(struct device *dev)
+ 	if (ret)
+ 		dev_warn(dev, "Failed to disable iovcc\n");
+ 
++	tsdata->suspended = true;
++	mutex_unlock(&tsdata->suspend_lock);
+ 	return 0;
+ }
+ 
+-static int edt_ft5x06_ts_resume(struct device *dev)
++static int edt_ft5x06_ts_suspend(struct device *dev)
++{
++	if (device_may_wakeup(dev))
++		return 0;
++
++	return edt_ft5x06_do_suspend(dev);
++}
++
++static int edt_ft5x06_do_resume(struct device *dev)
+ {
+ 	struct i2c_client *client = to_i2c_client(dev);
+ 	struct edt_ft5x06_ts_data *tsdata = i2c_get_clientdata(client);
+ 	int ret = 0;
+ 
+-	if (device_may_wakeup(dev))
++	if (tsdata->suspend_mode == EDT_PMODE_NOT_SUPPORTED)
+ 		return 0;
+ 
+-	if (tsdata->suspend_mode == EDT_PMODE_NOT_SUPPORTED)
++	mutex_lock(&tsdata->suspend_lock);
++	if (!tsdata->suspended) {
++		mutex_unlock(&tsdata->suspend_lock);
+ 		return 0;
++	}
+ 
+ 	if (tsdata->suspend_mode == EDT_PMODE_POWEROFF) {
+ 		struct gpio_desc *reset_gpio = tsdata->reset_gpio;
+@@ -1529,6 +1572,7 @@ static int edt_ft5x06_ts_resume(struct device *dev)
+ 		ret = regulator_enable(tsdata->iovcc);
+ 		if (ret) {
+ 			dev_err(dev, "Failed to enable iovcc\n");
++			mutex_unlock(&tsdata->suspend_lock);
+ 			return ret;
+ 		}
+ 
+@@ -1539,6 +1583,7 @@ static int edt_ft5x06_ts_resume(struct device *dev)
+ 		if (ret) {
+ 			dev_err(dev, "Failed to enable vcc\n");
+ 			regulator_disable(tsdata->iovcc);
++			mutex_unlock(&tsdata->suspend_lock);
+ 			return ret;
+ 		}
+ 
+@@ -1559,9 +1604,46 @@ static int edt_ft5x06_ts_resume(struct device *dev)
+ 		gpiod_set_value_cansleep(wake_gpio, 1);
+ 	}
+ 
++	tsdata->suspended = false;
++	mutex_unlock(&tsdata->suspend_lock);
+ 	return ret;
+ }
+ 
++static int edt_ft5x06_ts_resume(struct device *dev)
++{
++	struct i2c_client *client = to_i2c_client(dev);
++	struct edt_ft5x06_ts_data *tsdata = i2c_get_clientdata(client);
++
++	if (device_may_wakeup(dev))
++		return 0;
++
++	if (tsdata->is_panel_follower)
++		return 0;
++
++	return edt_ft5x06_do_resume(dev);
++}
++
++static int edt_ft5x06_panel_prepared(struct drm_panel_follower *follower)
++{
++	struct edt_ft5x06_ts_data *tsdata =
++		container_of(follower, struct edt_ft5x06_ts_data, panel_follower);
++
++	return edt_ft5x06_do_resume(&tsdata->client->dev);
++}
++
++static int edt_ft5x06_panel_unpreparing(struct drm_panel_follower *follower)
++{
++	struct edt_ft5x06_ts_data *tsdata =
++		container_of(follower, struct edt_ft5x06_ts_data, panel_follower);
++
++	return edt_ft5x06_do_suspend(&tsdata->client->dev);
++}
++
++static const struct drm_panel_follower_funcs edt_ft5x06_panel_follower_funcs = {
++	.panel_prepared = edt_ft5x06_panel_prepared,
++	.panel_unpreparing = edt_ft5x06_panel_unpreparing,
++};
++
+ static DEFINE_SIMPLE_DEV_PM_OPS(edt_ft5x06_ts_pm_ops,
+ 				edt_ft5x06_ts_suspend, edt_ft5x06_ts_resume);
+ 
+diff --git a/drivers/power/supply/bq24190_charger.c b/drivers/power/supply/bq24190_charger.c
+index b6e2e3160..eeee390ca 100644
+--- a/drivers/power/supply/bq24190_charger.c
++++ b/drivers/power/supply/bq24190_charger.c
+@@ -232,6 +232,7 @@ struct bq24190_dev_info {
+ 	bool				initialized;
+ 	bool				irq_event;
+ 	bool				otg_vbus_enabled;
++	bool				otg_vbus_wanted;
+ 	int				charge_type;
+ 	u16				sys_min;
+ 	u16				iprechg;
+@@ -565,9 +566,19 @@ static int bq24190_set_otg_vbus(struct bq24190_dev_info *bdi, bool enable)
+ 	return ret;
+ }
+ 
++/*
++ * The boost converter cannot start into a port that already has a supply on it, and
++ * asking for it anyway only costs the charging, which is switched off first. That is
++ * the case of a hub that passes a charger's power through while the board is its
++ * USB host: whoever switches the port to host asks for VBUS, and VBUS is there.
++ * So the request is remembered and the converter follows the input: on when
++ * nothing supplies the port, left off (and the battery charging) while something
++ * does, and started when that supply goes away (bq24190_check_status()).
++ */
+ static int bq24296_set_otg_vbus(struct bq24190_dev_info *bdi, bool enable)
+ {
+ 	union power_supply_propval val = { .intval = bdi->charge_type };
++	u8 pg = 0;
+ 	int ret;
+ 
+ 	ret = pm_runtime_resume_and_get(bdi->dev);
+@@ -576,6 +587,21 @@ static int bq24296_set_otg_vbus(struct bq24190_dev_info *bdi, bool enable)
+ 		return ret;
+ 	}
+ 
++	bdi->otg_vbus_wanted = enable;
++	if (enable && !bdi->otg_vbus_enabled) {
++		ret = bq24190_read_mask(bdi, BQ24190_REG_SS,
++					BQ24190_REG_SS_PG_STAT_MASK,
++					BQ24190_REG_SS_PG_STAT_SHIFT, &pg);
++		if (ret < 0)
++			goto out;
++		if (pg) {
++			dev_info(bdi->dev, "VBUS asked for, the port has a supply: charging on\n");
++			goto out;
++		}
++	}
++	if (enable == bdi->otg_vbus_enabled)
++		goto out;
++
+ 	bdi->otg_vbus_enabled = enable;
+ 	if (enable) {
+ 		ret = bq24190_write_mask(bdi, BQ24190_REG_POC,
+@@ -677,7 +703,8 @@ static int bq24296_vbus_is_enabled(struct regulator_dev *dev)
+ 
+ 	bdi->otg_vbus_enabled = (val == BQ24296_REG_POC_OTG_CONFIG_OTG);
+ 
+-	return bdi->otg_vbus_enabled;
++	/* asked for and waiting for the port's own supply to go away counts as on */
++	return bdi->otg_vbus_enabled || bdi->otg_vbus_wanted;
+ }
+ 
+ static const struct regulator_ops bq24190_vbus_ops = {
+@@ -1696,7 +1723,7 @@ static int bq24190_battery_get_property(struct power_supply *psy,
+ 	struct bq24190_dev_info *bdi = power_supply_get_drvdata(psy);
+ 	int ret;
+ 
+-	dev_warn(bdi->dev, "warning: /sys/class/power_supply/bq24190-battery is deprecated\n");
++	dev_warn_once(bdi->dev, "warning: /sys/class/power_supply/bq24190-battery is deprecated\n");
+ 	dev_dbg(bdi->dev, "prop: %d\n", psp);
+ 
+ 	ret = pm_runtime_resume_and_get(bdi->dev);
+@@ -1741,7 +1768,7 @@ static int bq24190_battery_set_property(struct power_supply *psy,
+ 	struct bq24190_dev_info *bdi = power_supply_get_drvdata(psy);
+ 	int ret;
+ 
+-	dev_warn(bdi->dev, "warning: /sys/class/power_supply/bq24190-battery is deprecated\n");
++	dev_warn_once(bdi->dev, "warning: /sys/class/power_supply/bq24190-battery is deprecated\n");
+ 	dev_dbg(bdi->dev, "prop: %d\n", psp);
+ 
+ 	ret = pm_runtime_resume_and_get(bdi->dev);
+@@ -1877,6 +1904,11 @@ static void bq24190_check_status(struct bq24190_dev_info *bdi)
+ 					ret);
+ 		}
+ 
++		/* VBUS was asked for while the port had a supply, and that is gone now */
++		if (bdi->otg_vbus_wanted && !bdi->otg_vbus_enabled &&
++		    !(ss_reg & BQ24190_REG_SS_PG_STAT_MASK))
++			bdi->info->set_otg_vbus(bdi, true);
++
+ 		if ((bdi->ss_reg & battery_mask_ss) != (ss_reg & battery_mask_ss))
+ 			alert_battery = true;
+ 		if ((bdi->ss_reg & ~battery_mask_ss) != (ss_reg & ~battery_mask_ss))
+diff --git a/drivers/regulator/tps65132-regulator.c b/drivers/regulator/tps65132-regulator.c
+index 42388a170..f13fe0099 100644
+--- a/drivers/regulator/tps65132-regulator.c
++++ b/drivers/regulator/tps65132-regulator.c
+@@ -45,12 +45,14 @@
+ #define TPS65132_MAX_REGULATORS		2
+ 
+ #define TPS65132_ACT_DIS_TIME_SLACK		1000
++#define TPS65132_WAKE_TRIES		40
+ 
+ struct tps65132_reg_pdata {
+ 	struct gpio_desc *en_gpiod;
+ 	struct gpio_desc *act_dis_gpiod;
+ 	unsigned int act_dis_time_us;
+ 	int ena_gpio_state;
++	int vsel;
+ };
+ 
+ struct tps65132_regulator {
+@@ -68,6 +70,31 @@ static int tps65132_regulator_enable(struct regulator_dev *rdev)
+ 	if (!IS_ERR(rpdata->en_gpiod)) {
+ 		gpiod_set_value_cansleep(rpdata->en_gpiod, 1);
+ 		rpdata->ena_gpio_state = 1;
++
++		/*
++		 * Shutdown resets registers to defaults (5.0 V); restore the
++		 * programmed selector once the chip wakes and ACKs on I2C.
++		 */
++		if (rpdata->vsel >= 0) {
++			int tries;
++
++			for (tries = 0; tries < TPS65132_WAKE_TRIES; tries++) {
++				ret = regulator_set_voltage_sel_regmap(rdev,
++								       rpdata->vsel);
++				if (!ret)
++					break;
++				usleep_range(500, 1000);
++			}
++			if (ret < 0) {
++				dev_err(tps->dev, "Failed to restore the voltage: %d\n",
++					ret);
++				gpiod_set_value_cansleep(rpdata->en_gpiod, 0);
++				rpdata->ena_gpio_state = 0;
++				return ret;
++			}
++			dev_dbg(tps->dev, "%s: voltage restored at try %d\n",
++				rdev->desc->name, tries + 1);
++		}
+ 	}
+ 
+ 	/* Hardware automatically enable discharge bit in enable */
+@@ -117,6 +144,20 @@ static int tps65132_regulator_is_enabled(struct regulator_dev *rdev)
+ 	return 1;
+ }
+ 
++static int tps65132_regulator_set_voltage_sel(struct regulator_dev *rdev,
++					      unsigned int sel)
++{
++	struct tps65132_regulator *tps = rdev_get_drvdata(rdev);
++	struct tps65132_reg_pdata *rpdata = &tps->reg_pdata[rdev_get_id(rdev)];
++	int ret;
++
++	ret = regulator_set_voltage_sel_regmap(rdev, sel);
++	if (!ret)
++		rpdata->vsel = sel;
++
++	return ret;
++}
++
+ static const struct regulator_ops tps65132_regulator_ops = {
+ 	.enable = tps65132_regulator_enable,
+ 	.disable = tps65132_regulator_disable,
+@@ -124,7 +165,7 @@ static const struct regulator_ops tps65132_regulator_ops = {
+ 	.list_voltage = regulator_list_voltage_linear,
+ 	.map_voltage = regulator_map_voltage_linear,
+ 	.get_voltage_sel = regulator_get_voltage_sel_regmap,
+-	.set_voltage_sel = regulator_set_voltage_sel_regmap,
++	.set_voltage_sel = tps65132_regulator_set_voltage_sel,
+ 	.set_active_discharge = regulator_set_active_discharge_regmap,
+ };
+ 
+@@ -245,6 +286,13 @@ static int tps65132_probe(struct i2c_client *client)
+ 	tps->dev = dev;
+ 
+ 	for (id = 0; id < TPS65132_MAX_REGULATORS; ++id) {
++		unsigned int sel;
++
++		/* what the chip was left at, until a voltage is asked for */
++		tps->reg_pdata[id].vsel = -1;
++		if (!regmap_read(rmap, tps_regs_desc[id].vsel_reg, &sel))
++			tps->reg_pdata[id].vsel = sel & tps_regs_desc[id].vsel_mask;
++
+ 		config.regmap = rmap;
+ 		config.dev = dev;
+ 		config.driver_data = tps;
+diff --git a/drivers/rtc/rtc-mt6397.c b/drivers/rtc/rtc-mt6397.c
+index d24f0ccc1..1ef14aadc 100644
+--- a/drivers/rtc/rtc-mt6397.c
++++ b/drivers/rtc/rtc-mt6397.c
+@@ -62,6 +62,11 @@ static irqreturn_t mtk_rtc_irq_handler_thread(int irq, void *data)
+ 	return IRQ_NONE;
+ }
+ 
++/*
++ * MediaTek preloader, LK and vendor kernels store years since 1968.
++ */
++#define RTC_YEAR_BASE	(1968 - 1900)
++
+ static int __mtk_rtc_read_time(struct mt6397_rtc *rtc,
+ 			       struct rtc_time *tm, int *sec)
+ {
+@@ -102,6 +107,7 @@ static int mtk_rtc_read_time(struct device *dev, struct rtc_time *tm)
+ 	/* HW register start mon/wday from one, but tm_mon/tm_wday start from zero. */
+ 	tm->tm_mon--;
+ 	tm->tm_wday--;
++	tm->tm_year += RTC_YEAR_BASE;
+ 
+ exit:
+ 	return ret;
+@@ -115,6 +121,7 @@ static int mtk_rtc_set_time(struct device *dev, struct rtc_time *tm)
+ 
+ 	tm->tm_mon++;
+ 	tm->tm_wday++;
++	tm->tm_year -= RTC_YEAR_BASE;
+ 
+ 	data[RTC_OFFSET_SEC] = tm->tm_sec;
+ 	data[RTC_OFFSET_MIN] = tm->tm_min;
+@@ -171,6 +178,7 @@ static int mtk_rtc_read_alarm(struct device *dev, struct rtc_wkalrm *alm)
+ 	tm->tm_year = data[RTC_OFFSET_YEAR] & RTC_AL_YEA_MASK;
+ 
+ 	tm->tm_mon--;
++	tm->tm_year += RTC_YEAR_BASE;
+ 
+ 	return 0;
+ err_exit:
+@@ -186,6 +194,7 @@ static int mtk_rtc_set_alarm(struct device *dev, struct rtc_wkalrm *alm)
+ 	u16 data[RTC_OFFSET_COUNT];
+ 
+ 	tm->tm_mon++;
++	tm->tm_year -= RTC_YEAR_BASE;
+ 
+ 	mutex_lock(&rtc->lock);
+ 	ret = regmap_bulk_read(rtc->regmap, rtc->addr_base + RTC_AL_SEC,
+@@ -454,10 +463,9 @@ static int mtk_rtc_probe(struct platform_device *pdev)
+ 	device_init_wakeup(&pdev->dev, true);
+ 
+ 	rtc->rtc_dev->ops = &mtk_rtc_ops;
+-	rtc->rtc_dev->range_min = RTC_TIMESTAMP_BEGIN_1900;
+-	rtc->rtc_dev->range_max = mktime64(2027, 12, 31, 23, 59, 59);
+-	rtc->rtc_dev->start_secs = mktime64(1968, 1, 2, 0, 0, 0);
+-	rtc->rtc_dev->set_start_time = true;
++	/* seven bits of year from 1968; 1968 and every fourth year after it are leap */
++	rtc->rtc_dev->range_min = mktime64(1968, 1, 1, 0, 0, 0);
++	rtc->rtc_dev->range_max = mktime64(2095, 12, 31, 23, 59, 59);
+ 
+ 	ret = devm_rtc_register_device(rtc->rtc_dev);
+ 	if (ret)
+diff --git a/drivers/usb/common/usb-conn-gpio.c b/drivers/usb/common/usb-conn-gpio.c
+index 6850d45c1..85eff71c0 100644
+--- a/drivers/usb/common/usb-conn-gpio.c
++++ b/drivers/usb/common/usb-conn-gpio.c
+@@ -148,7 +148,15 @@ static int usb_charger_get_property(struct power_supply *psy,
+ 
+ 	switch (psp) {
+ 	case POWER_SUPPLY_PROP_ONLINE:
+-		val->intval = info->last_role == USB_ROLE_DEVICE;
++		/*
++		 * With an ID line and no VBUS line, "device" only means "not
++		 * host": nothing here knows whether VBUS is there. Do not
++		 * report a USB supply as online on that. User space that sums
++		 * up the USB supplies (Android's health service does) would
++		 * see the board on external power for good.
++		 */
++		val->intval = info->vbus_gpiod &&
++			      info->last_role == USB_ROLE_DEVICE;
+ 		break;
+ 	default:
+ 		return -EINVAL;
+diff --git a/drivers/usb/mtu3/mtu3_core.c b/drivers/usb/mtu3/mtu3_core.c
+index 77c36d4e8..3214802f6 100644
+--- a/drivers/usb/mtu3/mtu3_core.c
++++ b/drivers/usb/mtu3/mtu3_core.c
+@@ -1031,6 +1031,47 @@ bool ssusb_gadget_ip_sleep_check(struct ssusb_mtk *ssusb)
+ 	return false;
+ }
+ 
++/*
++ * Disable the port for system sleep so its MAC is reset and cannot remain
++ * stuck in a high-speed handshake across suspend; restart from scratch on wake.
++ */
++static void mtu3_dev_sleep(struct mtu3 *mtu)
++{
++	unsigned long flags;
++	bool connected;
++
++	spin_lock_irqsave(&mtu->lock, flags);
++	mtu3_intr_disable(mtu);
++	if (mtu->softconnect)
++		mtu3_dev_on_off(mtu, 0);
++	mtu3_device_disable(mtu);
++
++	connected = mtu->connected;
++	mtu->connected = 0;
++	mtu->g.speed = USB_SPEED_UNKNOWN;
++	mtu->ep0_state = MU3D_EP0_STATE_SETUP;
++	mtu3_gadget_disconnect(mtu);
++	spin_unlock_irqrestore(&mtu->lock, flags);
++
++	/* the reference mtu3_link_isr() took when the link came up */
++	if (connected)
++		pm_runtime_put(mtu->dev);
++}
++
++static void mtu3_dev_wake(struct mtu3 *mtu)
++{
++	unsigned long flags;
++
++	/* the clocks of a port taken out of reset need their time: not under the lock */
++	if (mtu3_device_enable(mtu))
++		dev_warn(mtu->dev, "clocks not stable after the sleep\n");
++
++	/* a disabled port loses its USB2 CSRs: all of what mtu3_start() does */
++	spin_lock_irqsave(&mtu->lock, flags);
++	mtu3_start(mtu);
++	spin_unlock_irqrestore(&mtu->lock, flags);
++}
++
+ int ssusb_gadget_suspend(struct ssusb_mtk *ssusb, pm_message_t msg)
+ {
+ 	struct mtu3 *mtu = ssusb->u3d;
+@@ -1042,11 +1083,10 @@ int ssusb_gadget_suspend(struct ssusb_mtk *ssusb, pm_message_t msg)
+ 	if (mtu->connected && PMSG_IS_AUTO(msg))
+ 		return -EBUSY;
+ 
+-	/* Perform soft disconnect for system suspend */
+-	if (mtu->softconnect && !PMSG_IS_AUTO(msg))
+-		mtu3_dev_on_off(mtu, 0);
+-
+-	mtu3_dev_suspend(mtu);
++	if (PMSG_IS_AUTO(msg))
++		mtu3_dev_suspend(mtu);
++	else if (mtu->is_active)
++		mtu3_dev_sleep(mtu);
+ 	synchronize_irq(mtu->irq);
+ 
+ 	return 0;
+@@ -1059,11 +1099,10 @@ int ssusb_gadget_resume(struct ssusb_mtk *ssusb, pm_message_t msg)
+ 	if (!mtu->gadget_driver)
+ 		return 0;
+ 
+-	mtu3_dev_resume(mtu);
+-
+-	/* Restore soft connect for system resume */
+-	if (mtu->softconnect && !PMSG_IS_AUTO(msg))
+-		mtu3_dev_on_off(mtu, 1);
++	if (PMSG_IS_AUTO(msg))
++		mtu3_dev_resume(mtu);
++	else if (mtu->is_active)
++		mtu3_dev_wake(mtu);
+ 
+ 	return 0;
+ }
+diff --git a/drivers/usb/mtu3/mtu3_dr.c b/drivers/usb/mtu3/mtu3_dr.c
+index 262922057..31f655131 100644
+--- a/drivers/usb/mtu3/mtu3_dr.c
++++ b/drivers/usb/mtu3/mtu3_dr.c
+@@ -238,24 +238,39 @@ void ssusb_mode_switch(struct ssusb_mtk *ssusb, int to_host)
+ void ssusb_set_force_mode(struct ssusb_mtk *ssusb,
+ 			  enum mtu3_dr_force_mode mode)
+ {
++	enum phy_mode phy_mode;
+ 	u32 value;
++	int i;
+ 
+ 	value = mtu3_readl(ssusb->ippc_base, SSUSB_U2_CTRL(0));
+ 	switch (mode) {
+ 	case MTU3_DR_FORCE_DEVICE:
+ 		value |= SSUSB_U2_PORT_FORCE_IDDIG | SSUSB_U2_PORT_RG_IDDIG;
++		phy_mode = PHY_MODE_USB_DEVICE;
+ 		break;
+ 	case MTU3_DR_FORCE_HOST:
+ 		value |= SSUSB_U2_PORT_FORCE_IDDIG;
+ 		value &= ~SSUSB_U2_PORT_RG_IDDIG;
++		phy_mode = PHY_MODE_USB_HOST;
+ 		break;
+ 	case MTU3_DR_FORCE_NONE:
+ 		value &= ~(SSUSB_U2_PORT_FORCE_IDDIG | SSUSB_U2_PORT_RG_IDDIG);
++		phy_mode = PHY_MODE_USB_OTG;
+ 		break;
+ 	default:
+ 		return;
+ 	}
+ 	mtu3_writel(ssusb->ippc_base, SSUSB_U2_CTRL(0), value);
++
++	/*
++	 * Older versions of the IP (the MT8173's: SSUSB_U2_CTRL ends at bit 9 there)
++	 * have no IDDIG force bits in this register: the port's OTG state machine
++	 * takes ID from the PHY, and with ID high the host port never reports a
++	 * connect. The T-PHY has the force bits (U2PHYDTM1) behind phy_set_mode(), and
++	 * the vendor driver sets them whenever it switches the port.
++	 */
++	for (i = 0; i < ssusb->num_phys; i++)
++		phy_set_mode(ssusb->phys[i], phy_mode);
+ }
+ 
+ static int ssusb_role_sw_set(struct usb_role_switch *sw, enum usb_role role)
+diff --git a/drivers/watchdog/mtk_wdt.c b/drivers/watchdog/mtk_wdt.c
+index 93c5a233d..22eae58c8 100644
+--- a/drivers/watchdog/mtk_wdt.c
++++ b/drivers/watchdog/mtk_wdt.c
+@@ -71,6 +71,9 @@
+ #define MT6589_TOPRGU_SW_RST_NUM	12
+ #define MT7988_TOPRGU_SW_RST_NUM	24
+ 
++#define CAPPU_MINIDUMP_BASE		0x444f0000
++#define CAPPU_MINIDUMP_DONE		0x81
++
+ static bool nowayout = WATCHDOG_NOWAYOUT;
+ static unsigned int timeout;
+ 
+@@ -81,6 +84,7 @@ struct mtk_wdt_dev {
+ 	struct reset_controller_dev rcdev;
+ 	bool disable_wdt_extrst;
+ 	bool reset_by_toprgu;
++	bool auto_start;
+ 	bool has_swsysrst_en;
+ 	const u8 *toprgu_sw_rst_tb;
+ 	int toprgu_sw_rst_num;
+@@ -279,6 +283,8 @@ static int mtk_wdt_restart(struct watchdog_device *wdt_dev,
+ 	/* Enable reset in order to issue a system reset instead of an IRQ */
+ 	reg = readl(wdt_base + WDT_MODE);
+ 	reg &= ~WDT_MODE_IRQ_EN;
++	if (mtk_wdt->auto_start)
++		reg |= WDT_MODE_AUTO_START;
+ 	writel(reg | WDT_MODE_KEY, wdt_base + WDT_MODE);
+ 
+ 	while (1) {
+@@ -366,6 +372,8 @@ static int mtk_wdt_start(struct watchdog_device *wdt_dev)
+ 		reg &= ~WDT_MODE_EXRST_EN;
+ 	if (mtk_wdt->reset_by_toprgu)
+ 		reg |= WDT_MODE_CNT_SEL;
++	if (mtk_wdt->auto_start)
++		reg |= WDT_MODE_AUTO_START;
+ 	reg |= (WDT_MODE_EN | WDT_MODE_KEY);
+ 	iowrite32(reg, wdt_base + WDT_MODE);
+ 	spin_unlock_irqrestore(&mtk_wdt->lock, flags);
+@@ -384,6 +392,10 @@ static void mtk_wdt_init(struct watchdog_device *wdt_dev)
+ 		mode, len);
+ 	mtk_wdt_ping(wdt_dev);
+ 	mtk_wdt_stop(wdt_dev);
++	if (mtk_wdt->auto_start)
++		iowrite32((readl(wdt_base + WDT_MODE) & ~WDT_MODE_EN) |
++			  WDT_MODE_AUTO_START | WDT_MODE_KEY,
++			  wdt_base + WDT_MODE);
+ }
+ 
+ static int mtk_wdt_set_pretimeout(struct watchdog_device *wdd,
+@@ -535,6 +547,23 @@ static int mtk_wdt_probe(struct platform_device *pdev)
+ 	mtk_wdt->reset_by_toprgu =
+ 		of_property_read_bool(dev->of_node, "mediatek,reset-by-toprgu");
+ 
++	if (of_machine_is_compatible("xiaomi,cappu")) {
++		u8 *dump;
++
++		mtk_wdt->auto_start = true;
++		/* Mark stock LK mini-dump record as already dumped to avoid WDT loop. */
++		dump = memremap(CAPPU_MINIDUMP_BASE, PAGE_SIZE, MEMREMAP_WB);
++		if (dump) {
++			dev_info(dev, "cappu: minirdump@%#x was 0x%02x, marking 0x%02x\n",
++				 CAPPU_MINIDUMP_BASE, dump[0], CAPPU_MINIDUMP_DONE);
++			dump[0] = CAPPU_MINIDUMP_DONE;
++			memunmap(dump);
++		} else {
++			dev_warn(dev, "cappu: failed to map minirdump@%#x\n",
++				 CAPPU_MINIDUMP_BASE);
++		}
++	}
++
+ 	wdt_data = of_device_get_match_data(dev);
+ 	if (wdt_data) {
+ 		mtk_wdt->toprgu_sw_rst_num = wdt_data->toprgu_sw_rst_num;
+-- 
+2.56.1
+
