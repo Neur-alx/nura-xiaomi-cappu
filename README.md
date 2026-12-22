@@ -19,32 +19,39 @@ Mainline Linux (`v7.4-rc7`) port, Device Tree, native open-source **PowerVR Rogu
 | CPU / Thermal / `uclamp` | Working | 6-core SMP (`mtk-cpu-mtcmos`, `mtk-cpufreq` `schedutil`); tuned `cpu-thermal` (`4000 mW`, `78 °C` passive trip, A53/A72 weights `1024`/`3072`); `uclamp.min` UI boost for `phoc` |
 | Display & IOMMU | Working | Dual-DSI Sharp `NT35523` (`1536×2048`), M4U IOMMU (`enable_4GB=1`), `LP8556` backlight, `TPS65132` bias |
 | GPU (PowerVR / Zink) | Working | Native `WLR_RENDERER=vulkan` on GX6250 with `mesa-patches/` (WSI, subpass barriers, deferred VMA unmap, CSB recycle pool, `0007` GX6250 conformant gate, Zink shadow blit fix), `mesa-patches/cappu-26.3/` PCO/PowerVR optimizations (opaque HSR / ISP feedback fixes, UBO shared-register preloading), LLVM-free `19 MB` `libgallium`, and `wlroots!5609` readback fallback |
-| HW Video (H.264 / VP8 / VP9) | Working | `mtk-vpu` + `mtk-vcodec` + `gst-patches/` `MT21C` zero-copy DMABuf bridge (`v4l2*decraw ! v4l2convert`); verified 1080p30 playback in Epiphany and Showtime |
+| HW Video (H.264 / VP8 / VP9) | Working | `mtk-vpu` + `mtk-vcodec` + `gst-patches/` `MT21C` zero-copy DMABuf bridge (`v4l2*decraw ! v4l2convert`); verified 1080p30 playback in Epiphany and Showtime. HW encode: `v4l2h264enc` up to `1920×1088` / `1408×1056` `High@L4.2` (first-frame IDR) and `v4l2vp8enc` up to `1280×720` via `gst-patches/0003`–`0004` |
 | Deep Sleep (`mem`) | Working | MT8176 SPM suspend-to-RAM (`s2idle [deep]`, 4 GiB DRAM remap); ~`0.13 %/h` drain; wake via power key, RTC alarm, Hall lid (`SW_LID`), keypad |
 | Audio | Working | `mt8173-cappu` (`RT5659` + dual `TFA9891` at `i2c6 0x1b`/`0x34`/`0x37`), headset jack, internal analog mic (`IN3`/`MICBIAS2`), UCM2 (`cappu.conf` / `HiFi.conf`) |
 | Dual Camera & AF | Working | Front `s5k5e8` (5 MP: `2592×1944` / `1296×972` @ `30 fps`) + rear `s5k3l8` (13 MP: `4208×3120` @ `30`/`15 fps`, `2048×1536` @ `30 fps`), `DW9763` VCM (`i2c3 0x0e`), `phy-mtk-mipi-csi-mt8173` / `seninf-mt8173` / `camsv-mt8173` (1- & 2-pixel modes), `libcamera v0.8.0` SoftISP |
 | Storage | Working | eMMC HS400 (`mmc0`, 58.2 GiB) |
-| Connectivity & USB-C | Working | `BCM4356/2` SDIO Wi-Fi + Bluetooth `hci0` (`UART1`), `TUSB320` USB-C dual-role (`extcon0`), `mtu3` USB gadget |
-| Power / RTC / Input / Sensors | Working | `MT6397` poweroff & 32 kHz RTC, `mtk_wdt` reboot, `BQ24297` charger + guard timer, `BQ27520` fuel gauge, `FT5x46` touch + capacitive keys, `BMI160`, `CM3232`, `AK09916`, `KTD2026` LED |
+| Connectivity & USB-C | Working | `BCM4356/2` SDIO Wi-Fi (**`SDR104` `200 MHz` + `host-wake` OOB IRQ `GPIO 30`**) + Bluetooth `hci0` (`UART1`), `TUSB320` USB-C dual-role (`extcon0`), `mtu3` USB gadget & `xhci-mtk` USB host (`u3p/u2p-dis-msk`, `eye-vrt=4`/`eye-term=1`) |
+| Power / RTC / Input / Sensors | Working | `MT6397` poweroff & 32 kHz RTC, `mtk_wdt` reboot + `suspend_guard`, `BQ24297` charger + guard timer, `BQ27520` fuel gauge, `FT5x46` touch + capacitive keys, `BMI160`/`AK09916` (`mount-matrix`), `CM3232`, `ktd2026` white status LED (`white:status`), `vgp4=1.8 V`/`vgp6=3.3 V` |
 | Recovery (TWRP) | Working | Dual-mode Android/Linux **TWRP `r5`** (`ext4`/`ext2` `fuse2fs` + `e2fsck-147` fallback, `zstd` + `sgdisk`, MTP/backup/restore, USB rescue SSH, 1-click return to Android) |
 
-**Known limit:** `libcamera` SoftISP (`simple` pipeline) does not yet expose `LensPosition` (`DW9763` VCM focus is currently controlled via `v4l2-ctl -d /dev/v4l-subdev5`), and CPU debayering runs at ~`5–7.5 fps` on full-res rear `4204×3120` / `10–15 fps` on front `2588×1944` (raw V4L2 capture reaches `30 fps` on both sensors, and binned front `1296×972` NV12 reaches `~30 fps`).
+**Known limits:**
+- `libcamera` SoftISP (`simple` pipeline) does not yet expose `LensPosition` (`DW9763` VCM focus is currently controlled via `v4l2-ctl -d /dev/v4l-subdev5`), and CPU debayering runs at ~`5–7.5 fps` on full-res rear `4204×3120` / `10–15 fps` on front `2588×1944` (raw V4L2 capture reaches `30 fps` on both sensors, and binned front `1296×972` NV12 reaches `~30 fps`).
+- VPU firmware `1.2.0` has a hardware/firmware limit for VP8 decoding above `1024 px` width when a segment map is reused across frames.
 
 ## Benchmarks & Hardware Video
 
 Measured on live hardware (mainline `v7.4-rc7`, Mesa `26.3.2`, no proprietary GPU userspace blobs):
 
 - **GPU / Graphics** (PowerVR Vulkan 1.2 + Zink, `libgallium` `19 MB` LLVM-free):
-  - `glmark2-es2-wayland` (`2048×1442` windowed, `--size 800x600`): `build` `123 FPS` / `texture` `84 FPS` → **Score `102`**, `0` GPU faults.
+  - `glmark2-es2-wayland` (`2048×1442` windowed, `--size 800x600`): `build` `131 FPS` / `texture` `82 FPS` → **Score `105`**, `0` GPU faults.
+- **Wi-Fi** (`BCM4356/2` SDIO `SDR104` `200 MHz` + OOB `host-wake` IRQ):
+  - `scp` throughput: **`67.5 Mbit/s`**.
 - **Hardware Video Decoding** (`mtk-vcodec` + `mtk-mdp` zero-copy DMABuf):
   - Raw V4L2 M2M (`720p30` H.264 → `MT21C` → `NM12` DMABuf): **`122.1 fps`**, `0` IOMMU faults.
   - GStreamer `v4l2h264dec` (`1080p30` H.264 High@L4.1, DMABuf → `NV12`/`I420`): **`47.4–47.8 fps`** (with `glimagesink`: **`45 %` CPU** vs. `174 %` software decode — **8× less user CPU**).
   - GStreamer `v4l2vp9dec` (`DMABuf → GLMemory`): `240p`–`480p` (`854×480` cropped) & `1080p` (`1920×1080`) all zero-copy (`0` faults).
   - **GNOME Web (Epiphany) YouTube live (VP9 zero-copy DMABuf):** `1080p` **`0` dropped frames** (`79.9 %` CPU idle), `720p60` fullscreen `78.3 %` CPU idle, `0` audio underflows.
+- **Hardware Video Encoding** (`mtk-vcodec-enc` + `gst-patches/0003`–`0004`):
+  - `v4l2h264enc`: `1280×720` & `1408×1056` `High@L4.2` — **`60/60` frames** with IDR in frame 1 (tested up to `1920×1088`).
+  - `v4l2vp8enc`: `1280×720` — **`60/60` frames**.
 
 ## Quick Install
 
-Recommended recovery: dual-mode **[`twrp-3.7.0_11-0-cappu-r5`](https://github.com/Neur-alx/android_twrp_xiaomi_cappu/releases/tag/twrp-3.7.0_11-0-cappu-r5)** (adds the `ext2`/`ext4` `fuse2fs` + `e2fsck-147` fallback for `/linux_boot` and Linux rootfs mounts). Latest published ROM tag: **[`v1.0-beta2`](https://github.com/Neur-alx/nura-xiaomi-cappu/releases/tag/v1.0-beta2)**.
+Recommended recovery: dual-mode **[`twrp-3.7.0_11-0-cappu-r5`](https://github.com/Neur-alx/android_twrp_xiaomi_cappu/releases/tag/twrp-3.7.0_11-0-cappu-r5)** (adds the `ext2`/`ext4` `fuse2fs` + `e2fsck-147` fallback for `/linux_boot` and Linux rootfs mounts). Latest published ROM tag: **[`v1.0-beta3`](https://github.com/Neur-alx/nura-xiaomi-cappu/releases/tag/v1.0-beta3)**.
 
 1. Flash dual-mode TWRP (`r5` recommended; minimum `r4` for `zstd` + `sgdisk`) and boot into recovery.
 2. Install the release ZIP via Internal Storage (staged to RAM `/tmp` before unmount), USB-OTG, or `adb sideload`.
@@ -58,11 +65,11 @@ Recommended recovery: dual-mode **[`twrp-3.7.0_11-0-cappu-r5`](https://github.co
 
 ## Repository Layout
 
-- `patches/` — Mainline `v7.4-rc7` kernel patch series (`0001`–`0056`)
+- `patches/` — Mainline `v7.4-rc7` kernel patch series (`0001`–`0058`, `49` patches)
 - `dts/` — `mt8176-xiaomi-cappu.dts` Device Tree source
 - `kernel-config/` — `m1-cappu.fragment` kernel config fragment
 - `mesa-patches/` — PowerVR GX6250 Vulkan & Zink patches for Mesa `26.3.2` (`cappu-26.3/` holds Todd Chamberlain's `cappu-26.3` PCO/PowerVR series; `staging-main/` holds Mesa `main` PDSC fixes)
-- `gst-patches/` — GStreamer `gst-plugins-good` `MT21C` zero-copy V4L2 patches
+- `gst-patches/` — GStreamer `gst-plugins-good` patches (`4` patches: `MT21C` zero-copy decode + V4L2 H.264/VP8 HW encode)
 - `libcamera-patches/` — `libcamera v0.8.0` SoftISP and `S5K3L8`/`S5K5E8` sensor patches
 - `wlroots-patches/` — `vulkan_read_pixels()` `HOST_VISIBLE` fallback (`wlroots!5609`)
 - `pmaports-overlay/` — `device-xiaomi-cappu`, `firmware-xiaomi-cappu`, `linux-xiaomi-cappu`, and `mesa-vulkan-imagination-cappu`
