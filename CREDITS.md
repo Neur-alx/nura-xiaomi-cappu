@@ -17,9 +17,8 @@ This port builds on extensive upstream and community work. External contribution
   - `vcodec`/`mdp`, `mtu3` suspend, and `timer-mediatek` fixes (`patches/0045`–`0047`)
 - **Youngjoon Lee** — MT8173 `vcodec`/`mdp` fixes included in `patches/0045`
 - **Chen-Yu Tsai** — `timer-mediatek` `sched_clock` guard patch included in `patches/0047`
-- **Tuan Kiet Huynh** & **Andrii Cherniavskyi** — Samsung `S5K5E8` camera sensor driver base (`patches/0050`)
-- **`msm8953-mainline` contributors** — `s5k3l8` camera sensor driver foundation (`patches/0050`)
-- **Julien Stephan**, **Florian Sylvestre**, & **Louis Kuo** — MediaTek ISP 3.0 (`mtk-seninf` / `mtk-camsv`) driver foundation (`patches/0050`)
+- **Linaro Ltd.** — `s5k3m5.c` sensor driver template followed by `s5k3l8` and `s5k5e8` (`patches/0050`)
+- **MediaTek GPL vendor drivers** — stock sensor register tables (`s5k3l8mipiraw`, `s5k5e8yxmipiraw`) and MT8365 CAMSV reference (`0x80000080`, `patches/0050`)
 
 ### Authored for This Port (Alex Novak)
 
@@ -34,7 +33,7 @@ This port builds on extensive upstream and community work. External contribution
   - `mesa-patches/0001-pvr-mr46452-wsi-mask-storage.patch` (MR `!46452`: WSI image usage override to mask `STORAGE`)
   - `mesa-patches/0002-pvr-mr47573-subpass-external-barriers.patch` (MR `!47573`: `VK_SUBPASS_EXTERNAL` begin/end barrier handling)
 - **Todd Chamberlain (`t-chamb`)** — [`t-chamb/mesa`](https://github.com/t-chamb/mesa) (`cappu-26.3`, `pvr-gx6250-pdsc-fixes`)
-  - PowerVR GX6250 / PCO bringup, explicit multi-planar DRM format modifiers, SLC MCU store-through, triangle merging, translucent/early-fragment/alpha-to-coverage/ISP feedback fixes, and UBO shared-register preloading (`cappu-26.3`)
+  - PowerVR GX6250 / PCO bringup, explicit multi-planar DRM format modifiers, SLC MCU store-through, triangle merging, translucent/early-fragment/alpha-to-coverage/ISP feedback fixes, and UBO shared-register preloading (`mesa-patches/cappu-26.3/`)
   - Staged Mesa `main` PDSC fixes in `mesa-patches/staging-main/` (`03d89a8`, `bc5cf04`, `c1c86c6`)
 
 ### Authored for This Port (Alex Novak)
@@ -81,5 +80,5 @@ This port builds on extensive upstream and community work. External contribution
 
 ### Authored for This Port (Alex Novak)
 
-- `pmaports-overlay/` (`device-xiaomi-cappu`, `firmware-xiaomi-cappu`, `linux-xiaomi-cappu`, `mesa-vulkan-imagination-cappu`), runtime environment, `uclamp` UI boost (`cappu-uclamp-ui`), charger guard, UCM2 (`HiFi.conf`), and `powervr-bigstack.c`
+- `pmaports-overlay/` (`device-xiaomi-cappu`, `firmware-xiaomi-cappu`, `linux-xiaomi-cappu`, `mesa-vulkan-imagination-cappu`), runtime environment, `uclamp` UI boost (`cappu-uclamp-ui`), 2 A USB-C charger guard (`cappu-charger-init`), UCM2 (`cappu.conf` / `HiFi.conf`), and `powervr-bigstack.c`
 - Dual-mode Android/Linux TWRP integration (`android_twrp_xiaomi_cappu`)

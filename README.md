@@ -18,24 +18,24 @@ Mainline Linux (`v7.4-rc7`) port, Device Tree, native open-source **PowerVR Rogu
 | :--- | :--- | :--- |
 | CPU / Thermal / `uclamp` | Working | 6-core SMP (`mtk-cpu-mtcmos`, `mtk-cpufreq` `schedutil`); tuned `cpu-thermal` (`4000 mW`, `78 °C` passive trip, A53/A72 weights `1024`/`3072`); `uclamp.min` UI boost for `phoc` |
 | Display & IOMMU | Working | Dual-DSI Sharp `NT35523` (`1536×2048`), M4U IOMMU (`enable_4GB=1`), `LP8556` backlight, `TPS65132` bias |
-| GPU (PowerVR / Zink) | Working | Native `WLR_RENDERER=vulkan` on GX6250 with `mesa-patches/` (WSI, subpass barriers, deferred VMA unmap, CSB recycle pool, Zink shadow blit fix) and `wlroots!5609` readback fallback |
+| GPU (PowerVR / Zink) | Working | Native `WLR_RENDERER=vulkan` on GX6250 with `mesa-patches/` (WSI, subpass barriers, deferred VMA unmap, CSB recycle pool, `0007` GX6250 conformant gate, Zink shadow blit fix), `mesa-patches/cappu-26.3/` PCO/PowerVR optimizations (opaque HSR / ISP feedback fixes, UBO shared-register preloading), LLVM-free `19 MB` `libgallium`, and `wlroots!5609` readback fallback |
 | HW Video (H.264 / VP8 / VP9) | Working | `mtk-vpu` + `mtk-vcodec` + `gst-patches/` `MT21C` zero-copy DMABuf bridge (`v4l2*decraw ! v4l2convert`); verified 1080p30 playback in Epiphany and Showtime |
 | Deep Sleep (`mem`) | Working | MT8176 SPM suspend-to-RAM (`s2idle [deep]`, 4 GiB DRAM remap); ~`0.13 %/h` drain; wake via power key, RTC alarm, Hall lid (`SW_LID`), keypad |
-| Audio | Working | `RT5659` + dual `TFA9891` (`i2c6 0x1b`/`0x34`/`0x37`), headset jack, internal analog mic (`IN3`/`MICBIAS2`), UCM2 (`HiFi.conf`) |
-| Dual Camera & AF | Working | Front `S5K5E8` (5 MP) + rear `S5K3L8` (13 MP Sensor; `1288×728` 30 fps preview), `DW9763` VCM (`i2c3 0x0e`), ISP 3.0 `mtk-seninf`/`mtk-camsv`, `libcamera v0.8.0` SoftISP |
+| Audio | Working | `mt8173-cappu` (`RT5659` + dual `TFA9891` at `i2c6 0x1b`/`0x34`/`0x37`), headset jack, internal analog mic (`IN3`/`MICBIAS2`), UCM2 (`cappu.conf` / `HiFi.conf`) |
+| Dual Camera & AF | Working | Front `s5k5e8` (5 MP: `2592×1944` / `1296×972` @ `30 fps`) + rear `s5k3l8` (13 MP: `4208×3120` @ `30`/`15 fps`, `2048×1536` @ `30 fps`), `DW9763` VCM (`i2c3 0x0e`), `phy-mtk-mipi-csi-mt8173` / `seninf-mt8173` / `camsv-mt8173` (1- & 2-pixel modes), `libcamera v0.8.0` SoftISP |
 | Storage | Working | eMMC HS400 (`mmc0`, 58.2 GiB) |
 | Connectivity & USB-C | Working | `BCM4356/2` SDIO Wi-Fi + Bluetooth `hci0` (`UART1`), `TUSB320` USB-C dual-role (`extcon0`), `mtu3` USB gadget |
 | Power / RTC / Input / Sensors | Working | `MT6397` poweroff & 32 kHz RTC, `mtk_wdt` reboot, `BQ24297` charger + guard timer, `BQ27520` fuel gauge, `FT5x46` touch + capacitive keys, `BMI160`, `CM3232`, `AK09916`, `KTD2026` LED |
 | Recovery (TWRP) | Working | Dual-mode Android/Linux **TWRP `r5`** (`ext4`/`ext2` `fuse2fs` + `e2fsck-147` fallback, `zstd` + `sgdisk`, MTP/backup/restore, USB rescue SSH, 1-click return to Android) |
 
-**Known limit:** Rear full-res `4208×3120` capture exceeds the 400 MHz 1-pixel `CAMSV` clock (`449.6 MP/s`); 2-pixel mode is not yet functional.
+**Known limit:** `libcamera` SoftISP (`simple` pipeline) does not yet expose `LensPosition` (`DW9763` VCM focus is currently controlled via `v4l2-ctl -d /dev/v4l-subdev5`), and CPU debayering runs at ~`5–7.5 fps` on full-res rear `4204×3120` / `10–15 fps` on front `2588×1944` (raw V4L2 capture reaches `30 fps` on both sensors, and binned front `1296×972` NV12 reaches `~30 fps`).
 
 ## Benchmarks & Hardware Video
 
 Measured on live hardware (mainline `v7.4-rc7`, Mesa `26.3.2`, no proprietary GPU userspace blobs):
 
 - **GPU / Graphics** (PowerVR Vulkan 1.2 + Zink, `libgallium` `19 MB` LLVM-free):
-  - `glmark2-es2-wayland` (`build` / `texture`, `2048×1442` windowed): `123 FPS` / `84 FPS` → **Score `102`** (`shading` `117 FPS`, `function` `105 FPS` on `800×600` `.51`), `0` GPU faults.
+  - `glmark2-es2-wayland` (`2048×1442` windowed, `--size 800x600`): `build` `123 FPS` / `texture` `84 FPS` → **Score `102`**, `0` GPU faults.
 - **Hardware Video Decoding** (`mtk-vcodec` + `mtk-mdp` zero-copy DMABuf):
   - Raw V4L2 M2M (`720p30` H.264 → `MT21C` → `NM12` DMABuf): **`122.1 fps`**, `0` IOMMU faults.
   - GStreamer `v4l2h264dec` (`1080p30` H.264 High@L4.1, DMABuf → `NV12`/`I420`): **`47.4–47.8 fps`** (with `glimagesink`: **`45 %` CPU** vs. `174 %` software decode — **8× less user CPU**).
@@ -50,6 +50,8 @@ Recommended recovery: dual-mode **[`twrp-3.7.0_11-0-cappu-r5`](https://github.co
 2. Install the release ZIP via Internal Storage (staged to RAM `/tmp` before unmount), USB-OTG, or `adb sideload`.
 3. Reboot to system. Default user is **`user`** (PIN **`123456`** — change immediately with `passwd`).
 
+- **Tablet image:** Debloated out of the box (no phone/SMS/eSIM apps), GNOME Web (Epiphany) instead of Firefox, Showtime video player, and auto-rotation enabled by default.
+- **Pinned packages (`/etc/apk/world`):** 13 patched packages are pinned to protect against accidental overwrites during `apk upgrade` (`mesa*`, `gst-plugins-good`, `libcamera*`, `phoc`: specifically `mesa`, `mesa-dri-gallium`, `mesa-egl`, `mesa-gbm`, `mesa-gl`, `mesa-gles`, `mesa-vulkan-imagination`, `gst-plugins-good`, `libcamera`, `libcamera-gstreamer`, `libcamera-ipa`, `libcamera-tools`, `phoc`).
 - **Auto-resize:** Root partition expands to fill `userdata` (~54 GiB) on first boot.
 - **Rescue SSH:** Available over USB gadget in TWRP (standard Nura/postmarketOS USB networking).
 - **Return to Android:** Boot TWRP and run `Wipe -> Format Data -> yes` (zaps the Linux GPT), then flash or restore Android.
@@ -59,7 +61,7 @@ Recommended recovery: dual-mode **[`twrp-3.7.0_11-0-cappu-r5`](https://github.co
 - `patches/` — Mainline `v7.4-rc7` kernel patch series (`0001`–`0056`)
 - `dts/` — `mt8176-xiaomi-cappu.dts` Device Tree source
 - `kernel-config/` — `m1-cappu.fragment` kernel config fragment
-- `mesa-patches/` — PowerVR GX6250 Vulkan & Zink patches for Mesa `26.3.2` (`staging-main/` holds Mesa `main` PDSC fixes)
+- `mesa-patches/` — PowerVR GX6250 Vulkan & Zink patches for Mesa `26.3.2` (`cappu-26.3/` holds Todd Chamberlain's `cappu-26.3` PCO/PowerVR series; `staging-main/` holds Mesa `main` PDSC fixes)
 - `gst-patches/` — GStreamer `gst-plugins-good` `MT21C` zero-copy V4L2 patches
 - `libcamera-patches/` — `libcamera v0.8.0` SoftISP and `S5K3L8`/`S5K5E8` sensor patches
 - `wlroots-patches/` — `vulkan_read_pixels()` `HOST_VISIBLE` fallback (`wlroots!5609`)
@@ -70,12 +72,12 @@ Recommended recovery: dual-mode **[`twrp-3.7.0_11-0-cappu-r5`](https://github.co
 
 See [CREDITS.md](CREDITS.md) for the full per-subsystem attribution.
 
-- **Todd Chamberlain (`t-chamb`)** — Mi Pad 3 (`cappu`) / MT8176 mainline bringup, dual-link DSI & `NT35523` panel, initial DTS, Mesa GX6250/PCO fixes, and `libcamera` SoftISP sensor support.
+- **Todd Chamberlain (`t-chamb`)** — Mi Pad 3 (`cappu`) / MT8176 mainline bringup, dual-link DSI & `NT35523` panel, initial DTS, audio (`mt8173-cappu`, `tfa989x`), camera kernel stack (`phy-mtk-mipi-csi-mt8173`, `seninf-mt8173`, `camsv-mt8173`, `s5k3l8`, `s5k5e8`), `vpu`/`vcodec`/`mdp`/runtime fixes, Mesa `cappu-26.3/` PCO/PowerVR fixes, and `libcamera` SoftISP sensor support.
 - **Ryan Brue (`ryanabx`)** — MT8173/MT8176 power, SPM deep sleep, PowerVR PM/hardening, FHCTL, RTC, USB, and `vcodec`/`mdp` fixes.
 - **Icenowy Zheng** — Upstream Mesa PowerVR MRs `!46452` (WSI storage mask) and `!47573` (subpass external barriers).
-- **Upstream camera & media contributors** — `S5K5E8`, `s5k2xx`, MediaTek ISP 3.0, `timer-mediatek`, and `vcodec`/`mdp` foundations, plus `vpavlin/mt8183-camera` SoftISP reference.
+- **Upstream camera & media contributors** — `s5k3m5.c` sensor driver template (Linaro Ltd.), MediaTek GPL sensor register tables (`s5k3l8mipiraw`, `s5k5e8yxmipiraw`), `timer-mediatek`, and `vcodec`/`mdp` foundations, plus `vpavlin/mt8183-camera` SoftISP / camera-only PipeWire/WirePlumber reference.
 - **Upstream projects** — Linux mainline, Mesa 3D, GStreamer, `libcamera`, `wlroots`/Phosh, postmarketOS/Nura, and TWRP.
-- **This port (Alex Novak)** — PowerVR DRM/CSB/Zink fixes, GStreamer `MT21C` zero-copy bridge, `wlroots!5609`, `DW9763` VCM / analog mic / thermal & `uclamp` tuning, packaging overlay, and dual-mode TWRP integration.
+- **This port (Alex Novak)** — PowerVR DRM/CSB/Zink fixes, GStreamer `MT21C` zero-copy bridge, `wlroots!5609`, `SENINF` MCLK provider, `s5k3l8`/`s5k5e8` resume guard, `mtk_mdp_comp` PM fix, `DW9763` VCM, thermal/`uclamp` tuning, 2 A USB-C charger guard, packaging overlay, and dual-mode TWRP integration.
 
 ## License
 
