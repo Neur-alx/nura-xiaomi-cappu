@@ -54,7 +54,7 @@ Measured on live hardware (mainline `v7.4-rc7`, Mesa `26.3.2`, no proprietary GP
 Recommended recovery: dual-mode **[`twrp-3.7.0_11-0-cappu-r5`](https://github.com/Neur-alx/android_twrp_xiaomi_cappu/releases/tag/twrp-3.7.0_11-0-cappu-r5)** (adds the `ext2`/`ext4` `fuse2fs` + `e2fsck-147` fallback for `/linux_boot` and Linux rootfs mounts). Latest published ROM tag: **[`v1.0-beta3`](https://github.com/Neur-alx/nura-xiaomi-cappu/releases/tag/v1.0-beta3)**.
 
 1. Flash dual-mode TWRP (`r5` recommended; minimum `r4` for `zstd` + `sgdisk`) and boot into recovery.
-2. Install the release ZIP via Internal Storage (staged to RAM `/tmp` before unmount), USB-OTG, or `adb sideload`.
+2. Install via `adb sideload`, USB-OTG, or `/tmp` (`adb push <zip> /tmp/nura-install.zip`, then Install from `/tmp`) — **do NOT install from Internal Storage** (`/linux_root` / `/sdcard`), as TWRP keeps the ZIP open on `userdata`.
 3. Reboot to system. Default user is **`user`** (PIN **`123456`** — change immediately with `passwd`).
 
 - **Tablet image:** Debloated out of the box (no phone/SMS/eSIM apps), GNOME Web (Epiphany) instead of Firefox, Showtime video player, and auto-rotation enabled by default.
