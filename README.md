@@ -44,7 +44,7 @@ Measured on live hardware (mainline `v7.4-rc7`, Mesa `26.3.2`, no proprietary GP
 
 ## Quick Install
 
-Recommended recovery: dual-mode **[`twrp-3.7.0_11-0-cappu-r5`](https://github.com/Neur-alx/android_twrp_xiaomi_cappu/releases/tag/twrp-3.7.0_11-0-cappu-r5)** (adds the `ext2`/`ext4` `fuse2fs` + `e2fsck-147` fallback for `/linux_boot` and Linux rootfs mounts). Latest published ROM tag: **[`v1.0-beta1`](https://github.com/Neur-alx/nura-xiaomi-cappu/releases/tag/v1.0-beta1)**.
+Recommended recovery: dual-mode **[`twrp-3.7.0_11-0-cappu-r5`](https://github.com/Neur-alx/android_twrp_xiaomi_cappu/releases/tag/twrp-3.7.0_11-0-cappu-r5)** (adds the `ext2`/`ext4` `fuse2fs` + `e2fsck-147` fallback for `/linux_boot` and Linux rootfs mounts). Latest published ROM tag: **[`v1.0-beta2`](https://github.com/Neur-alx/nura-xiaomi-cappu/releases/tag/v1.0-beta2)**.
 
 1. Flash dual-mode TWRP (`r5` recommended; minimum `r4` for `zstd` + `sgdisk`) and boot into recovery.
 2. Install the release ZIP via Internal Storage (staged to RAM `/tmp` before unmount), USB-OTG, or `adb sideload`.
