@@ -6,7 +6,12 @@ GAUGE=/sys/class/power_supply/bq27520-0
 [ -d "$PSY" ] || exit 0
 
 write_attr() {
-	[ -w "$1" ] && printf '%s\n' "$2" > "$1" 2>/dev/null || true
+	[ -w "$1" ] || return 0
+	if [ -r "$1" ]; then
+		cur="$(cat "$1" 2>/dev/null)" || cur=""
+		[ "$cur" = "$2" ] && return 0
+	fi
+	printf '%s\n' "$2" > "$1" 2>/dev/null || true
 }
 
 # 0) Lower bq24297 VINDPM from 4.60 V (reg 9) to 4.36 V (reg 6 = 3.88 V + 6 * 80 mV).

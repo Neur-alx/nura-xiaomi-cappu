@@ -1,0 +1,5 @@
+[mobi/phosh/shell]
+favorites=['org.gnome.Epiphany.desktop', 'org.gnome.Nautilus.desktop', 'org.gnome.Showtime.desktop', 'org.gnome.Snapshot.desktop', 'org.gnome.Software.desktop']
+
+[org/gnome/epiphany]
+restore-session-policy='crashed'
