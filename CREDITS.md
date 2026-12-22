@@ -1,0 +1,85 @@
+# Credits & Attribution
+
+This port builds on extensive upstream and community work. External contributions are grouped by subsystem below and clearly separated from changes authored for this port.
+
+## Kernel (`v7.4-rc7` / MT8176 `cappu`)
+
+### External Contributors
+
+- **Todd Chamberlain (`t-chamb`)** — [`t-chamb/linux`](https://github.com/t-chamb/linux), [`t-chamb/mipad3-mainline`](https://github.com/t-chamb/mipad3-mainline)
+  - Mi Pad 3 (`cappu`) / MT8176 base bringup and initial `mt8176-xiaomi-cappu.dts`
+  - `mtk-cpu-mtcmos` MT8176 support, `pmdomain` handover, `mediatek-drm` `DISP_SPLIT` / `UFO_LR`, dual-link `mtk_dsi`, Sharp `NT35523` panel driver (`patches/0008`–`0018`)
+  - MT8176 audio (`mt8173-cappu`, `tfa989x`), camera stack (`phy-mtk-mipi-csi-mt8173`, `seninf-mt8173`, `camsv-mt8173`, `s5k3l8`, `s5k5e8`, `mt8173.dtsi`), `vpu`/`vcodec`/`mdp`/`videobuf2`, and runtime/PM/panel/sensor/USB fixes (`patches/0049`–`0052`)
+- **Ryan Brue (`ryanabx`)** — [`ryanabx/linux` (`ryanabx/devices/amazon-suez`)](https://github.com/ryanabx/linux/tree/ryanabx/devices/amazon-suez)
+  - MT8173/MT8176 pinctrl, USB `mtu3`, PSCI/CPU MTCMOS power sequencing (`patches/0004`–`0007`)
+  - PowerVR `mfgtop`, firmware IRQ wait, queue lock, system-sleep PM, reset/close hardening (`patches/0020`–`0022`, `0031`, `0044`)
+  - `fhctl` DDS mask, `mt6397` 32 kHz RTC clock, MT8176 SPM suspend-to-RAM (`patches/0026`, `0028`, `0032`)
+  - `vcodec`/`mdp`, `mtu3` suspend, and `timer-mediatek` fixes (`patches/0045`–`0047`)
+- **Youngjoon Lee** — MT8173 `vcodec`/`mdp` fixes included in `patches/0045`
+- **Chen-Yu Tsai** — `timer-mediatek` `sched_clock` guard patch included in `patches/0047`
+- **Tuan Kiet Huynh** & **Andrii Cherniavskyi** — Samsung `S5K5E8` camera sensor driver base (`patches/0050`)
+- **`msm8953-mainline` contributors** — `s5k3l8` camera sensor driver foundation (`patches/0050`)
+- **Julien Stephan**, **Florian Sylvestre**, & **Louis Kuo** — MediaTek ISP 3.0 (`mtk-seninf` / `mtk-camsv`) driver foundation (`patches/0050`)
+
+### Authored for This Port (Alex Novak)
+
+- Bringup, watchdog, timer, IOMMU/M4U handover, `MT6397` poweroff, `TUSB320` USB-C fix, `mtk-vpu` MD32 SRAM power-on, `DW9763` VCM (`dw9714`), `mtk-socinfo` MT8176, `edt-ft5x06` virtual keys, `SENINF` MCLK provider, `s5k3l8`/`s5k5e8` `powered` resume guard, `mtk_mdp_comp` `pm_runtime` fix, and `#52` `vcodec`/`vpu`/`mdp`/`mtu3` fixes (`patches/0001`–`0003`, `0019`, `0025`, `0029`–`0030`, `0036`–`0037`, `0040`–`0043`, `0053`–`0056`)
+- `mt8176-xiaomi-cappu.dts` thermal tuning (`cpu-thermal` `sustainable-power`, passive trip, A53/A72 weights), `DW9763` `lens-focus`, `edt-ft5x06` panel follower, and kernel config fragment (`kernel-config/m1-cappu.fragment`)
+
+## Mesa (PowerVR GX6250 Vulkan & Zink)
+
+### External Contributors
+
+- **Icenowy Zheng** — Upstream Mesa merge requests:
+  - `mesa-patches/0001-pvr-mr46452-wsi-mask-storage.patch` (MR `!46452`: WSI image usage override to mask `STORAGE`)
+  - `mesa-patches/0002-pvr-mr47573-subpass-external-barriers.patch` (MR `!47573`: `VK_SUBPASS_EXTERNAL` begin/end barrier handling)
+- **Todd Chamberlain (`t-chamb`)** — [`t-chamb/mesa`](https://github.com/t-chamb/mesa) (`cappu-26.3`, `pvr-gx6250-pdsc-fixes`)
+  - PowerVR GX6250 / PCO bringup, explicit multi-planar DRM format modifiers, SLC MCU store-through, triangle merging, translucent/early-fragment/alpha-to-coverage/ISP feedback fixes, and UBO shared-register preloading (`cappu-26.3`)
+  - Staged Mesa `main` PDSC fixes in `mesa-patches/staging-main/` (`03d89a8`, `bc5cf04`, `c1c86c6`)
+
+### Authored for This Port (Alex Novak)
+
+- `mesa-patches/0003-pvr-formats-expose-linear-filter-for-dmabuf.patch` — linear filtering feature bit for imported dmabufs
+- `mesa-patches/0004-pvr-drm-deferred-fenced-vma-unmap.patch` — deferred fenced DRM VMA unmap and BO release ([`Neur-alx/mesa`](https://gitlab.freedesktop.org/Neur-alx/mesa/-/tree/pvr-defer-vma-unmap))
+- `mesa-patches/0005-pvr-queue-treat-none-signal-stagemask-as-all-bits.patch` — `VK_PIPELINE_STAGE_2_NONE` signal `stageMask` fix for `wlroots`
+- `mesa-patches/0006-pvr-csb-add-fenced-bo-recycle-pool.patch` — fenced CSB BO recycle pool
+- `mesa-patches/0007-pvr-enable-gx6250-without-broken-driver-env.patch` — device-package-only GX6250 (`4.40.2.51`) conformant gate entry
+- `mesa-patches/0008-zink-prevent-attachment-shadow-blit-recursion.patch` — Zink attachment shadow blit recursion fix
+
+## GStreamer (`gst-plugins-good`)
+
+### Authored for This Port (Alex Novak)
+
+- `gst-patches/0001-v4l2-add-mt21c-support.patch` — `video/x-mtk-mt21c` caps and `v4l2*decraw ! v4l2convert` autoplugging bin
+- `gst-patches/0002-v4l2-mt21c-import-padded-dimensions.patch` — preserve visible crop when importing tiled `MT21C` DMABufs
+
+## `libcamera` (`v0.8.0` SoftISP)
+
+### External Contributors
+
+- **Todd Chamberlain (`t-chamb`)** — [`t-chamb/mipad3-mainline`](https://github.com/t-chamb/mipad3-mainline) (`android/source-patches/hardware-libcamera.commits`)
+  - `libcamera-patches/0001-mipad3-cappu-softisp-sensors.patch` — unpacked 14-bit Bayer, `mtk-seninf` SoftISP enablement, `TestPatternMode`, `S5K3L8`/`S5K5E8` properties and helpers, NV12 CPU debayer with 64-byte alignment, `FrameBuffer` metadata initialization, and cancelled/error request handling
+- **Václav Pavlín (`vpavlin`)** — [`vpavlin/mt8183-camera`](https://github.com/vpavlin/mt8183-camera) — SoftISP and camera-only PipeWire/WirePlumber reference
+
+### Authored for This Port (Alex Novak)
+
+- Adaptation of `libcamera-patches/0001-mipad3-cappu-softisp-sensors.patch` to `libcamera v0.8.0` and device-specific tuning (`s5k3l8.yaml`, camera-only PipeWire/WirePlumber units)
+
+## `wlroots` / Compositor
+
+### Authored for This Port (Alex Novak)
+
+- `wlroots-patches/` — `vulkan_read_pixels()` `HOST_VISIBLE` fallback for PowerVR GX6250 ([`wlroots!5609`](https://gitlab.freedesktop.org/wlroots/wlroots/-/merge_requests/5609))
+
+## TWRP & Packaging Overlay
+
+### External Projects
+
+- **Team Win Recovery Project (TWRP)** — recovery base (`android-11`)
+- **postmarketOS / Nura Linux / Alpine Linux** — packaging framework, Phosh/Phoc stack, firmware distribution (`firmware-powervr-gx6250`, `linux-firmware-brcm`, `linux-firmware-mediatek`)
+- **`e2fsprogs`** — `fuse2fs` and `e2fsck-147` used in dual-mode recovery
+
+### Authored for This Port (Alex Novak)
+
+- `pmaports-overlay/` (`device-xiaomi-cappu`, `firmware-xiaomi-cappu`, `linux-xiaomi-cappu`, `mesa-vulkan-imagination-cappu`), runtime environment, `uclamp` UI boost (`cappu-uclamp-ui`), charger guard, UCM2 (`HiFi.conf`), and `powervr-bigstack.c`
+- Dual-mode Android/Linux TWRP integration (`android_twrp_xiaomi_cappu`)

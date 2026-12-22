@@ -1,97 +1,86 @@
 # Nura Linux on Xiaomi Mi Pad 3 (`cappu`)
 
-Unofficial mainline Linux (`v7.4-rc7`) kernel patchset, Device Tree, Mesa patches, and Nura / postmarketOS packaging overlay for the **Xiaomi Mi Pad 3 (`cappu`, MediaTek MT8176)**.
+Mainline Linux (`v7.4-rc7`) port, Device Tree, native open-source **PowerVR Rogue GX6250 Vulkan 1.2** (Mesa `powervr` + kernel `drm/imagination`, **no proprietary userspace GPU blobs**), GStreamer `MT21C`, `libcamera` SoftISP, and Nura / postmarketOS packaging overlay for the **Xiaomi Mi Pad 3 (`cappu`, MediaTek MT8176)**.
 
-> **Warning:** Stock Little Kernel (LK) has no `fastboot boot` and expects a standard Android v0 boot image without an MTK header (`mmcblk0p7`). Back up device partitions and keep recovery ready before flashing — see [TWRP `twrp-3.7.0_11-0-cappu-r4`](https://github.com/Neur-alx/android_twrp_xiaomi_cappu/releases/tag/twrp-3.7.0_11-0-cappu-r4) (dual-mode Android/Linux storage, `e2fsprogs 1.47.4` `fuse2fs` + `e2fsck-147`, clean FUSE unmount on shutdown/reboot, RTC clock fix, MTP/Backup/Restore, passwordless rescue SSH at `ssh root@172.16.42.1`, and 1-click return to Android via `Wipe -> Format Data`).
+> **Warning:** Stock Little Kernel (LK) does not support `fastboot boot` and expects a standard Android v0 boot image without an MTK header (`mmcblk0p7`). Back up all partitions and keep recovery ready before flashing.
 
-## Quick Install (Prebuilt TWRP-Flashable Release)
+## Hardware Profile
 
-Grab **[Nura Linux `v1.0-beta1`](https://github.com/Neur-alx/nura-xiaomi-cappu/releases/tag/v1.0-beta1)** (`nura-xiaomi-cappu-v1.0-beta1-twrp.zip`) and flash it with the recommended dual-mode recovery **[TWRP `twrp-3.7.0_11-0-cappu-r4`](https://github.com/Neur-alx/android_twrp_xiaomi_cappu/releases/tag/twrp-3.7.0_11-0-cappu-r4)** (required for `zstd` + `sgdisk` support):
-
-1. Flash `twrp-3.7.0_11-0-cappu-r4` and boot into TWRP.
-2. Flash `nura-xiaomi-cappu-v1.0-beta1-twrp.zip` via Internal Storage (automatically staged to RAM `/tmp` before unmounting), USB-OTG, or `adb sideload nura-xiaomi-cappu-v1.0-beta1-twrp.zip`.
-3. Reboot System. Default login is **`user`** / PIN **`123456`** — change it right away with `passwd`.
-
-- **Auto-resize:** On first boot, the root partition automatically expands to fill the entire `userdata` partition (~54 GiB).
-- **Rescue SSH:** In TWRP `r4`, connect via USB and run `ssh root@172.16.42.1`.
-- **Return to Android:** Boot TWRP `r4` and run `Wipe -> Format Data -> yes` (automatically zaps the Linux GPT), then restore an Android backup or flash a ROM.
-
-## Hardware Baseline & Status
-
-- **SoC:** MediaTek MT8176 (4× Cortex-A53 + 2× Cortex-A72)
+- **SoC:** MediaTek MT8176 (4× Cortex-A53 @ `0.51–1.70 GHz` + 2× Cortex-A72 @ `0.51–2.11 GHz`)
+- **GPU:** PowerVR Rogue GX6250 (`13000000.gpu`, `650 MHz`, `rogue_4.40.2.51_v1.fw`, `DA9212` supply) — **native open-source Vulkan 1.2** (Mesa `powervr` + `drm/imagination`, no proprietary userspace blobs); Wayland compositor (`phoc`/`wlroots`) directly on Vulkan, OpenGL ES 3.1 / OpenGL 3.2 via Zink, HW video via zero-copy DMABuf
 - **RAM:** 4 GiB (`3874 MiB` usable, `128 MiB` CMA)
-- **Kernel:** Mainline `v7.4-rc7` (uncompressed `Image` must stay under the `28 MiB` LK decompression limit)
-- **Boot image:** Android v0, no MTK header (`pagesize=2048`, `base=0x40000000`, `kernel_offset=0x00080000`, `ramdisk_offset=0x09000000`, `tags_offset=0x0e000000`, `CONFIG_CMDLINE_FORCE=y` because LK truncates cmdline around ~99 bytes)
+- **Display:** Sharp `NT35523` Dual-DSI (`1536×2048`, `mediatek-drm` `UFO_LR` + `DISP_SPLIT1`, M4U IOMMU)
+- **Kernel:** Mainline `v7.4-rc7` (uncompressed `Image` must stay under the `28 MiB` LK limit; `CONFIG_CMDLINE_FORCE=y`)
 
-| Subsystem | Status | Details |
+## Status
+
+| Area | Status | Notes |
 | :--- | :--- | :--- |
-| **CPU / SMP / Thermal** | Working | 6 cores (`0-5`, A53 `0.51–1.70 GHz`, A72 `0.51–2.11 GHz`), PSCI v0.1 + `mtk-cpu-mtcmos` ([0006](patches/0006-arm64-psci-let-a-platform-power-a-CPU-s-domain-after.patch)–[0008](patches/0008-soc-mediatek-mtk-cpu-mtcmos-add-the-MT8176-in-the-Xi.patch)), `mtk-cpufreq` (`schedutil`), `cpu-thermal` (`1100b000.thermal`), FHCTL DDS mask fix ([0026](patches/0026-clk-mediatek-mt8173-fix-fhctl-dds-mask-width.patch)) |
-| **Display & IOMMU** | Working | Dual-DSI Sharp `NT35523` (`1536×2048`, `card1-DSI-1`), `mediatek-drm` (`UFO_LR` + `DISP_SPLIT1`, dual-link `mtk_dsi`, `panel-novatek-nt35523`; [0009](patches/0009-pmdomain-mediatek-take-over-domains-the-bootloader-l.patch)–[0018](patches/0018-drm-panel-add-the-Sharp-NT35523-dual-DSI-panel-of-th.patch)), M4U IOMMU (`enable_4GB=1`, [0019](patches/0019-iommu-ovl0-handover-and-m4u-fix.patch)) |
-| **GPU (PowerVR GX6250)** | Working | `13000000.gpu` (`card0` + `renderD128`, `powervr`, `rogue_4.40.2.51_v1.fw`, `650 MHz`, `DA9212` `VBUCKA`/`VBUCKB`), native `WLR_RENDERER=vulkan` with `mesa-patches/` (GTK apps use `GSK_RENDERER=cairo`), `wlroots-patches/` `vulkan_read_pixels()` `HOST_VISIBLE` fallback ([`wlroots!5609`](https://gitlab.freedesktop.org/wlroots/wlroots/-/merge_requests/5609)), `VK_KHR_display` scanout, system-sleep PM ([0020](patches/0020-clk-mediatek-mt8173-mfgtop-no-clk-api-power-on.patch)–[0022](patches/0022-drm-imagination-dont-hold-queues-lock-on-reset.patch), [0031](patches/0031-drm-imagination-system-sleep-pm.patch), [0044](patches/0044-drm-imagination-reset-and-close-hardening.patch)) |
-| **VPU & Video Codec** | Working | `mtk-vpu` (MD32 SRAM power-on via SPM, [0030](patches/0030-media-mediatek-vpu-power-on-md32-sram.patch)), `mtk-vcodec` / `mdp` fixes ([0040](patches/0040-media-mediatek-vcodec-unique-venc-debugfs.patch), [0045](patches/0045-media-mediatek-vcodec-mdp-mt8173-fixes.patch)) |
-| **Deep Sleep (`mem`)** | Working | `s2idle [deep]` via MT8176 SPM suspend (`spm_suspend_pcm[]`, 4-GiB DRAM remap `+0x40000000`, `SPM_MD32_SRAM_CON` save/restore; [0032](patches/0032-soc-mediatek-mt8176-spm-suspend.patch)). Measured drain `~0.13 %/h`. Wake: power key, RTC alarm, Hall lid (`SW_LID`), keypad |
-| **Audio** | Working | Playback (`mtk-rt5659`, `mt8173-afe-pcm`, `RT5659` `i2c6 0x1b`, dual `TFA9891` `i2c6 0x34`/`0x37`, `Headset Jack`; [0023](patches/0023-asoc-tfa989x-add-tfa9891-support.patch)–[0024](patches/0024-asoc-mediatek-mt8173-add-rt5659-tfa9891-machine.patch)) and internal analog microphone capture (`IN3`/`BST3`, automatic `MICBIAS2` power via DAPM, `RT5659_GPIO_CTRL_3` kept in I2S2 mode; [0048](patches/0048-asoc-rt5659-mt8173-fix-cappu-analog-mic-and-i2s2.patch)) + UCM2 (`HiFi.conf`) |
-| **Cameras & ISP 3.0** | Working | Front `S5K5E8` (5 MP `2592×1944` `BA10`, 2-lane), rear `S5K3L8` (13 MP sensor; `1288×728` 30 fps preview & 2K/728p pipeline, 4-lane), `DW9763` VCM (`i2c3 0x0e`; [0037](patches/0037-media-i2c-dw9714-dw9763-support.patch)–[0039](patches/0039-media-i2c-s5k2xx-s5k3l8-1288x728.patch)), ISP 3.0 `mtk-seninf` (integrated 24 MHz MCLK) / `mtk-camsv` ([0035](patches/0035-media-mediatek-isp30-mt8176.patch)), V4L2 subdev streams API ([0036](patches/0036-media-v4l2-subdev-enable-streams-api.patch)), `libcamera` SoftISP (`s5k3l8.yaml`), camera-only PipeWire/WirePlumber |
-| **Storage** | Working | eMMC HS400 (`mmc0`, 58.2 GiB) |
-| **Connectivity & USB-C** | Working | `BCM4356/2` SDIO Wi-Fi (`mmc3`, `wlan0`), Bluetooth `hci0` (`uart1`, `BCM4356A2.hcd`), USB-C `TUSB320` (`i2c6 0x47`, `extcon0`, `DISABLE_RD_RP` clear; [0029](patches/0029-extcon-usbc-tusb320-clear-disable-rd-rp.patch)), USB-Ethernet gadget (`mtu3`, ECM `172.16.42.1/24`; [0005](patches/0005-usb-mtu3-callbacks-irqs-off.patch), [0046](patches/0046-usb-mtu3-fix-suspend-after-soft-disconnect.patch)) |
-| **Power / RTC / Reboot** | Working | MT6397 poweroff ([0025](patches/0025-power-reset-mt6397-poweroff.patch)), MT6397 RTC 32 kHz clock ([0028](patches/0028-rtc-mt6397-provide-32khz-clock.patch)), `mtk_wdt` reboot (`priority=130`; [0001](patches/0001-mtk-wdt-stop-bootloader-wdt.patch), [0003](patches/0003-mtk-wdt-restart-priority.patch)), `BQ24297` charger + guard timer + `BQ27520` fuel gauge |
-| **Input / Sensors / LED** | Working | `FT5x46` touch + capacitive keys ([0043](patches/0043-input-edt-ft5x06-add-virtual-keys.patch)) & `white:kbd_backlight` (`GPIO11`), `LP8556` backlight, `TPS65132` panel bias, `BMI160` IMU, `CM3232` ALS, `AK09916` mag, `KTD2026` RGB LED, Hall switch (`SW_LID`), power/volume keys |
+| CPU / Thermal / `uclamp` | Working | 6-core SMP (`mtk-cpu-mtcmos`, `mtk-cpufreq` `schedutil`); tuned `cpu-thermal` (`4000 mW`, `78 °C` passive trip, A53/A72 weights `1024`/`3072`); `uclamp.min` UI boost for `phoc` |
+| Display & IOMMU | Working | Dual-DSI Sharp `NT35523` (`1536×2048`), M4U IOMMU (`enable_4GB=1`), `LP8556` backlight, `TPS65132` bias |
+| GPU (PowerVR / Zink) | Working | Native `WLR_RENDERER=vulkan` on GX6250 with `mesa-patches/` (WSI, subpass barriers, deferred VMA unmap, CSB recycle pool, Zink shadow blit fix) and `wlroots!5609` readback fallback |
+| HW Video (H.264 / VP8 / VP9) | Working | `mtk-vpu` + `mtk-vcodec` + `gst-patches/` `MT21C` zero-copy DMABuf bridge (`v4l2*decraw ! v4l2convert`); verified 1080p30 playback in Epiphany and Showtime |
+| Deep Sleep (`mem`) | Working | MT8176 SPM suspend-to-RAM (`s2idle [deep]`, 4 GiB DRAM remap); ~`0.13 %/h` drain; wake via power key, RTC alarm, Hall lid (`SW_LID`), keypad |
+| Audio | Working | `RT5659` + dual `TFA9891` (`i2c6 0x1b`/`0x34`/`0x37`), headset jack, internal analog mic (`IN3`/`MICBIAS2`), UCM2 (`HiFi.conf`) |
+| Dual Camera & AF | Working | Front `S5K5E8` (5 MP) + rear `S5K3L8` (13 MP Sensor; `1288×728` 30 fps preview), `DW9763` VCM (`i2c3 0x0e`), ISP 3.0 `mtk-seninf`/`mtk-camsv`, `libcamera v0.8.0` SoftISP |
+| Storage | Working | eMMC HS400 (`mmc0`, 58.2 GiB) |
+| Connectivity & USB-C | Working | `BCM4356/2` SDIO Wi-Fi + Bluetooth `hci0` (`UART1`), `TUSB320` USB-C dual-role (`extcon0`), `mtu3` USB gadget |
+| Power / RTC / Input / Sensors | Working | `MT6397` poweroff & 32 kHz RTC, `mtk_wdt` reboot, `BQ24297` charger + guard timer, `BQ27520` fuel gauge, `FT5x46` touch + capacitive keys, `BMI160`, `CM3232`, `AK09916`, `KTD2026` LED |
+| Recovery (TWRP) | Working | Dual-mode Android/Linux **TWRP `r5`** (`ext4`/`ext2` `fuse2fs` + `e2fsck-147` fallback, `zstd` + `sgdisk`, MTP/backup/restore, USB rescue SSH, 1-click return to Android) |
 
-### Known Issues
+**Known limit:** Rear full-res `4208×3120` capture exceeds the 400 MHz 1-pixel `CAMSV` clock (`449.6 MP/s`); 2-pixel mode is not yet functional.
 
-- **Rear full-res `4208×3120` capture:** Exceeds the 400 MHz 1-pixel `CAMSV` clock (`449.6 MP/s`); 2-pixel mode is not yet working.
+## Benchmarks & Hardware Video
+
+Measured on live hardware (mainline `v7.4-rc7`, Mesa `26.3.2`, no proprietary GPU userspace blobs):
+
+- **GPU / Graphics** (PowerVR Vulkan 1.2 + Zink, `libgallium` `19 MB` LLVM-free):
+  - `glmark2-es2-wayland` (`build` / `texture`, `2048×1442` windowed): `123 FPS` / `84 FPS` → **Score `102`** (`shading` `117 FPS`, `function` `105 FPS` on `800×600` `.51`), `0` GPU faults.
+- **Hardware Video Decoding** (`mtk-vcodec` + `mtk-mdp` zero-copy DMABuf):
+  - Raw V4L2 M2M (`720p30` H.264 → `MT21C` → `NM12` DMABuf): **`122.1 fps`**, `0` IOMMU faults.
+  - GStreamer `v4l2h264dec` (`1080p30` H.264 High@L4.1, DMABuf → `NV12`/`I420`): **`47.4–47.8 fps`** (with `glimagesink`: **`45 %` CPU** vs. `174 %` software decode — **8× less user CPU**).
+  - GStreamer `v4l2vp9dec` (`DMABuf → GLMemory`): `240p`–`480p` (`854×480` cropped) & `1080p` (`1920×1080`) all zero-copy (`0` faults).
+  - **GNOME Web (Epiphany) YouTube live (VP9 zero-copy DMABuf):** `1080p` **`0` dropped frames** (`79.9 %` CPU idle), `720p60` fullscreen `78.3 %` CPU idle, `0` audio underflows.
+
+## Quick Install
+
+Recommended recovery: dual-mode **[`twrp-3.7.0_11-0-cappu-r5`](https://github.com/Neur-alx/android_twrp_xiaomi_cappu/releases/tag/twrp-3.7.0_11-0-cappu-r5)** (adds the `ext2`/`ext4` `fuse2fs` + `e2fsck-147` fallback for `/linux_boot` and Linux rootfs mounts). Latest published ROM tag: **[`v1.0-beta1`](https://github.com/Neur-alx/nura-xiaomi-cappu/releases/tag/v1.0-beta1)**.
+
+1. Flash dual-mode TWRP (`r5` recommended; minimum `r4` for `zstd` + `sgdisk`) and boot into recovery.
+2. Install the release ZIP via Internal Storage (staged to RAM `/tmp` before unmount), USB-OTG, or `adb sideload`.
+3. Reboot to system. Default user is **`user`** (PIN **`123456`** — change immediately with `passwd`).
+
+- **Auto-resize:** Root partition expands to fill `userdata` (~54 GiB) on first boot.
+- **Rescue SSH:** Available over USB gadget in TWRP (standard Nura/postmarketOS USB networking).
+- **Return to Android:** Boot TWRP and run `Wipe -> Format Data -> yes` (zaps the Linux GPT), then flash or restore Android.
 
 ## Repository Layout
 
-- `patches/` — Kernel patch series (`0001`–`0048`) on top of mainline `v7.4-rc7` (`0027` and `0034` unused; `0035` integrates the 24 MHz MCLK CCF provider into `mtk-seninf`).
-- `dts/` — `mt8176-xiaomi-cappu.dts` Device Tree source.
-- `kernel-config/` — `m1-cappu.fragment` kernel configuration fragment on top of `arm64` `defconfig`.
-- `mesa-patches/` — 6 Mesa 26.3.2 PowerVR (`pvr`) compositor patches (upstream MRs !46452 & !47573, dmabuf linear filter, deferred fenced VMA unmap, `VK_PIPELINE_STAGE_2_NONE` signal `stageMask` fix, fenced CSB BO recycle pool).
-- `wlroots-patches/` — `wlroots` `vulkan_read_pixels()` `HOST_VISIBLE` fallback patch for screenshots / overview thumbnails on PowerVR (`wlroots!5609`).
-- `initramfs/` — Minimal standalone bringup initramfs (`init`, `udhcpc-wifi.sh`).
-- `pmaports-overlay/` — Packaging overlay for `device-xiaomi-cappu`, `firmware-xiaomi-cappu`, `linux-xiaomi-cappu` (including `config-xiaomi-cappu.aarch64`), and `mesa-vulkan-imagination-cappu`.
-- `.github/workflows/` — Manual `workflow_dispatch` kernel + boot image build check (`build-kernel-bootimg.yml`).
-
-## Build & Firmware Overview
-
-### Kernel & Boot Image
-
-The complete patch series (`0001`–`0048`) plus the Device Tree commit are also published as a ready-to-build branch in [Neur-alx/linux (`xiaomi-cappu-v7.4-rc7`)](https://github.com/Neur-alx/linux/tree/xiaomi-cappu-v7.4-rc7), referenced directly by `pmaports-overlay/device/testing/linux-xiaomi-cappu/APKBUILD`.
-
-1. Clone [`Neur-alx/linux` (`xiaomi-cappu-v7.4-rc7`)](https://github.com/Neur-alx/linux/tree/xiaomi-cappu-v7.4-rc7), **or** check out mainline Linux `v7.4-rc7`, apply `patches/*.patch` in numeric order, and copy `dts/mt8176-xiaomi-cappu.dts` to `arch/arm64/boot/dts/mediatek/`.
-2. Merge `kernel-config/m1-cappu.fragment` onto `arm64` `defconfig` (or use `pmaports-overlay/device/testing/linux-xiaomi-cappu/config-xiaomi-cappu.aarch64`).
-3. Cross-compile `Image.gz`, `mediatek/mt8176-xiaomi-cappu.dtb`, and modules for `arm64`, keeping `Image` below `28 MiB`.
-4. Pack `Image.gz-dtb` with your initramfs using the Android v0 offsets above (see `.github/workflows/build-kernel-bootimg.yml` for the exact header packer) and flash to `/dev/mmcblk0p7`.
-
-### Mesa
-
-`pmaports-overlay/device/testing/mesa-vulkan-imagination-cappu/` builds a standalone PowerVR-only Vulkan ICD (`provides="mesa-vulkan-imagination=$pkgver-r99"`, `provider_priority=100`) from Mesa `26.3.2` with all 6 patches from `mesa-patches/` bundled directly in the package directory. `device-xiaomi-cappu` depends on it so fresh `pmbootstrap` builds start with native `WLR_RENDERER=vulkan`. The deferred DRM VMA unmap fix is also pushed for upstream review on [`Neur-alx/mesa` (`pvr-defer-vma-unmap`)](https://gitlab.freedesktop.org/Neur-alx/mesa/-/tree/pvr-defer-vma-unmap).
-
-### Plug-and-Play Firmware
-
-- **`firmware-xiaomi-cappu`** (`pmaports-overlay/device/testing/firmware-xiaomi-cappu/`, `license="proprietary"`):
-  - Bundles the device-specific calibration and Bluetooth patch files not shipped in upstream Alpine/Nura packages: `brcmfmac4356-sdio.txt` (plus `brcmfmac4356-sdio.xiaomi,cappu.txt` symlink) and `BCM4356A2.hcd` (plus `BCM4354A2.hcd` / `BCM4354.hcd` symlinks).
-  - Pulls `linux-firmware-brcm` via `depends=` for the identical `brcmfmac4356-sdio.bin.zst` and `brcmfmac4356-sdio.clm_blob.zst` blobs (with `xiaomi,cappu` symlinks created in `package()`).
-- **Distribution packages (`device-xiaomi-cappu` `depends=`):**
-  - `firmware-powervr-gx6250` (Nura / postmarketOS `community` — provides `rogue_4.40.2.51_v1.fw`).
-  - `linux-firmware-mediatek` (Alpine `edge/main` — provides MT8173/MT8176 VPU firmware).
+- `patches/` — Mainline `v7.4-rc7` kernel patch series (`0001`–`0056`)
+- `dts/` — `mt8176-xiaomi-cappu.dts` Device Tree source
+- `kernel-config/` — `m1-cappu.fragment` kernel config fragment
+- `mesa-patches/` — PowerVR GX6250 Vulkan & Zink patches for Mesa `26.3.2` (`staging-main/` holds Mesa `main` PDSC fixes)
+- `gst-patches/` — GStreamer `gst-plugins-good` `MT21C` zero-copy V4L2 patches
+- `libcamera-patches/` — `libcamera v0.8.0` SoftISP and `S5K3L8`/`S5K5E8` sensor patches
+- `wlroots-patches/` — `vulkan_read_pixels()` `HOST_VISIBLE` fallback (`wlroots!5609`)
+- `pmaports-overlay/` — `device-xiaomi-cappu`, `firmware-xiaomi-cappu`, `linux-xiaomi-cappu`, and `mesa-vulkan-imagination-cappu`
+- `initramfs/` — Minimal bringup initramfs
 
 ## Credits
 
-This port builds directly on the work of:
+See [CREDITS.md](CREDITS.md) for the full per-subsystem attribution.
 
-- **Ryan Brue** ([ryanabx/linux — `ryanabx/devices/amazon-suez`](https://github.com/ryanabx/linux/tree/ryanabx/devices/amazon-suez)) — MT8173/MT8176 power, SPM suspend-to-RAM, PowerVR, FHCTL, USB, RTC, and vcodec/mdp patches ([0004](patches/0004-pinctrl-mediatek-common-v1-raw-spinlock.patch)–[0007](patches/0007-soc-mediatek-add-the-MT8173-CPU-MTCMOS-power-sequenc.patch), [0020](patches/0020-clk-mediatek-mt8173-mfgtop-no-clk-api-power-on.patch)–[0022](patches/0022-drm-imagination-dont-hold-queues-lock-on-reset.patch), [0026](patches/0026-clk-mediatek-mt8173-fix-fhctl-dds-mask-width.patch), [0028](patches/0028-rtc-mt6397-provide-32khz-clock.patch), [0031](patches/0031-drm-imagination-system-sleep-pm.patch)–[0032](patches/0032-soc-mediatek-mt8176-spm-suspend.patch), [0044](patches/0044-drm-imagination-reset-and-close-hardening.patch)–[0047](patches/0047-clocksource-timer-mediatek-sched-clock-and-irq.patch)).
-- **Todd Chamberlain (`t-chamb`)** ([t-chamb/linux](https://github.com/t-chamb/linux), [t-chamb/mipad3-mainline](https://github.com/t-chamb/mipad3-mainline)) — Mi Pad 3 (`cappu`) / MT8176 base bringup, dual-link DSI / `DISP_SPLIT` + `UFO_LR`, Sharp `NT35523` panel driver, and initial device tree ([0008](patches/0008-soc-mediatek-mtk-cpu-mtcmos-add-the-MT8176-in-the-Xi.patch)–[0018](patches/0018-drm-panel-add-the-Sharp-NT35523-dual-DSI-panel-of-th.patch), base `dts/mt8176-xiaomi-cappu.dts`).
-- **Youngjoon Lee** — MT8173 `vcodec`/`mdp` fixes included in [0045](patches/0045-media-mediatek-vcodec-mdp-mt8173-fixes.patch).
-- **Chen-Yu Tsai** — `timer-mediatek` `sched_clock` guard upstream patch in [0047](patches/0047-clocksource-timer-mediatek-sched-clock-and-irq.patch).
-- **Tuan Kiet Huynh** & **Andrii Cherniavskyi** — Samsung `S5K5E8` camera sensor driver ([0033](patches/0033-media-i2c-add-s5k5e8-and-s5k3l8.patch)).
-- **`msm8953-mainline` contributors** — `s5k2xx` camera sensor driver base adapted for `S5K3L8` ([0033](patches/0033-media-i2c-add-s5k5e8-and-s5k3l8.patch), [0038](patches/0038-media-i2c-s5k2xx-lens-pm.patch)–[0039](patches/0039-media-i2c-s5k2xx-s5k3l8-1288x728.patch)).
-- **Julien Stephan**, **Florian Sylvestre** & **Louis Kuo** — MediaTek ISP 3.0 (`mtk-seninf` / `mtk-camsv`) foundation ([0035](patches/0035-media-mediatek-isp30-mt8176.patch)).
-- **Václav Pavlín (`vpavlin`)** ([vpavlin/mt8183-camera](https://github.com/vpavlin/mt8183-camera)) — `libcamera` SoftISP and camera-only PipeWire reference.
+- **Todd Chamberlain (`t-chamb`)** — Mi Pad 3 (`cappu`) / MT8176 mainline bringup, dual-link DSI & `NT35523` panel, initial DTS, Mesa GX6250/PCO fixes, and `libcamera` SoftISP sensor support.
+- **Ryan Brue (`ryanabx`)** — MT8173/MT8176 power, SPM deep sleep, PowerVR PM/hardening, FHCTL, RTC, USB, and `vcodec`/`mdp` fixes.
+- **Icenowy Zheng** — Upstream Mesa PowerVR MRs `!46452` (WSI storage mask) and `!47573` (subpass external barriers).
+- **Upstream camera & media contributors** — `S5K5E8`, `s5k2xx`, MediaTek ISP 3.0, `timer-mediatek`, and `vcodec`/`mdp` foundations, plus `vpavlin/mt8183-camera` SoftISP reference.
+- **Upstream projects** — Linux mainline, Mesa 3D, GStreamer, `libcamera`, `wlroots`/Phosh, postmarketOS/Nura, and TWRP.
+- **This port (Alex Novak)** — PowerVR DRM/CSB/Zink fixes, GStreamer `MT21C` zero-copy bridge, `wlroots!5609`, `DW9763` VCM / analog mic / thermal & `uclamp` tuning, packaging overlay, and dual-mode TWRP integration.
 
 ## License
 
-- Kernel patches (`patches/`), Device Tree (`dts/`), `linux-xiaomi-cappu`, and `initramfs/`: **`GPL-2.0-only`** (see [LICENSE](LICENSE)). Individual upstream patches retain their original `SPDX-License-Identifier` and copyright headers (e.g. `GPL-2.0-only`, `GPL-2.0`, or `GPL-2.0-only OR BSD-2-Clause` for DT bindings).
-- `mesa-patches/` and `device-xiaomi-cappu/` scripts/C code: **`MIT`**.
-- `pmaports-overlay/device/testing/device-xiaomi-cappu/s5k3l8.yaml`: **`CC0-1.0`**.
-- `firmware-xiaomi-cappu/`: packaging recipe (`APKBUILD`) plus **proprietary** Broadcom device-specific firmware files (`brcmfmac4356-sdio.txt`, `BCM4356A2.hcd`).
+- Kernel patches (`patches/`), DTS (`dts/`), `linux-xiaomi-cappu`, and `initramfs/`: **`GPL-2.0-only`** ([LICENSE](LICENSE)); upstream patches retain their original headers.
+- `mesa-patches/`, `wlroots-patches/`, and `device-xiaomi-cappu/` scripts/C code: **`MIT`**.
+- `gst-patches/` and `libcamera-patches/`: **`LGPL-2.1-or-later`** (matching upstream projects).
+- `s5k3l8.yaml`: **`CC0-1.0`**.
+- `firmware-xiaomi-cappu/`: `APKBUILD` + proprietary Broadcom device-specific files (`brcmfmac4356-sdio.txt`, `BCM4356A2.hcd`).
