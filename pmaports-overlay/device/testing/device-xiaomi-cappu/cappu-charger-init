@@ -18,22 +18,25 @@ write_attr() {
 write_attr "$PSY/f_vindpm" 6
 
 # 1) Battery temperature guard: pause outside 0..45 C, resume inside 2..42 C.
+#    Never overwrite f_chg_config=2 (USB OTG 5 V host boost).
 TEMP=""
 [ -r "$GAUGE/temp" ] && TEMP="$(cat "$GAUGE/temp" 2>/dev/null)"
 CUR_CHG="$(cat "$PSY/f_chg_config" 2>/dev/null)"
 case "$TEMP" in
 	''|*[!0-9-]*)
-		# Unreadable gauge: leave charging enabled unless already disabled.
-		[ "$CUR_CHG" = "0" ] || write_attr "$PSY/f_chg_config" 1
+		# Unreadable gauge: leave charging enabled unless disabled or in OTG boost.
+		[ "$CUR_CHG" = "0" ] || [ "$CUR_CHG" = "2" ] || write_attr "$PSY/f_chg_config" 1
 		;;
 	*)
 		if [ "$TEMP" -lt 0 ] || [ "$TEMP" -gt 450 ]; then
-			[ "$CUR_CHG" = "0" ] || logger -t cappu-charger-guard "Battery temp ${TEMP}/10 C out of range; pausing charge"
-			write_attr "$PSY/f_chg_config" 0
+			[ "$CUR_CHG" = "0" ] || [ "$CUR_CHG" = "2" ] || logger -t cappu-charger-guard "Battery temp ${TEMP}/10 C out of range; pausing charge"
+			[ "$CUR_CHG" = "2" ] || write_attr "$PSY/f_chg_config" 0
 			exit 0
 		elif [ "$TEMP" -ge 20 ] && [ "$TEMP" -le 420 ]; then
-			[ "$CUR_CHG" = "1" ] || logger -t cappu-charger-guard "Battery temp ${TEMP}/10 C safe; resuming charge"
-			write_attr "$PSY/f_chg_config" 1
+			if [ "$CUR_CHG" != "2" ]; then
+				[ "$CUR_CHG" = "1" ] || logger -t cappu-charger-guard "Battery temp ${TEMP}/10 C safe; resuming charge"
+				write_attr "$PSY/f_chg_config" 1
+			fi
 		fi
 		;;
 esac

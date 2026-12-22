@@ -1,0 +1,316 @@
+From 58b7e7083f42b0ca094e6f52326251a1a7d9b15b Mon Sep 17 00:00:00 2001
+From: Todd Chamberlain <todd.r.chamberlain@gmail.com>
+Date: Tue, 22 Dec 2026 14:09:55 +0100
+Subject: [PATCH] media/drm/watchdog: #53 fixes from cappu-rc7-next
+
+Port five targeted fixes from t-chamb/linux (origin/cappu-rc7-next,
+b7de9ee683d) while keeping local MT8176/cappu changes intact:
+- vdec_vp9_if: release frame buffer on positive firmware errors too
+- mtk_vpu: re-check fw_loaded under vpu_mutex, set it only after init
+  succeeds, and hold VPU_RESET=0 on init failure
+- mtk_mdp_m2m: add single-plane V4L2_PIX_FMT_NV12 and move frame->fmt
+  update after vb2_is_busy()
+- panel-novatek-nt35523: return "off" in dsi_status_show() when unprepared
+- mtk_wdt: add suspend_guard (0/1/2, default 1) across system sleep
+
+Signed-off-by: Alex Novak <neur-alx@agentmail.to>
+---
+ drivers/gpu/drm/panel/panel-novatek-nt35523.c |   5 +
+ .../media/platform/mediatek/mdp/mtk_mdp_m2m.c |  11 +-
+ .../vcodec/decoder/vdec/vdec_vp9_if.c         |   3 +-
+ drivers/media/platform/mediatek/vpu/mtk_vpu.c |  23 ++--
+ drivers/watchdog/mtk_wdt.c                    | 111 ++++++++++++++++--
+ 5 files changed, 137 insertions(+), 16 deletions(-)
+
+diff --git a/drivers/gpu/drm/panel/panel-novatek-nt35523.c b/drivers/gpu/drm/panel/panel-novatek-nt35523.c
+index 849738a9e..a85f0f388 100644
+--- a/drivers/gpu/drm/panel/panel-novatek-nt35523.c
++++ b/drivers/gpu/drm/panel/panel-novatek-nt35523.c
+@@ -210,9 +210,14 @@ static ssize_t dsi_status_show(struct device *dev, struct device_attribute *attr
+ {
+ 	struct mipi_dsi_device *dsi = to_mipi_dsi_device(dev);
+ 	static const u8 regs[] = { 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x05 };
++	struct nt35523 *ctx = mipi_dsi_get_drvdata(dsi);
+ 	ssize_t len = 0;
+ 	unsigned int i;
+ 
++	/* the host is powered down along with the panel */
++	if (!ctx->panel.prepared)
++		return sysfs_emit(buf, "off\n");
++
+ 	for (i = 0; i < ARRAY_SIZE(regs); i++) {
+ 		u8 val = 0;
+ 		ssize_t ret = mipi_dsi_dcs_read(dsi, regs[i], &val, 1);
+diff --git a/drivers/media/platform/mediatek/mdp/mtk_mdp_m2m.c b/drivers/media/platform/mediatek/mdp/mtk_mdp_m2m.c
+index 80cf1537f..0bfb0c935 100644
+--- a/drivers/media/platform/mediatek/mdp/mtk_mdp_m2m.c
++++ b/drivers/media/platform/mediatek/mdp/mtk_mdp_m2m.c
+@@ -79,6 +79,14 @@ static const struct mtk_mdp_fmt mtk_mdp_formats[] = {
+ 		.num_comp	= 3,
+ 		.flags		= MTK_MDP_FMT_FLAG_OUTPUT |
+ 				  MTK_MDP_FMT_FLAG_CAPTURE,
++	}, {
++		.pixelformat	= V4L2_PIX_FMT_NV12,
++		.depth		= { 12 },
++		.row_depth	= { 8 },
++		.num_planes	= 1,
++		.num_comp	= 2,
++		.flags		= MTK_MDP_FMT_FLAG_OUTPUT |
++				  MTK_MDP_FMT_FLAG_CAPTURE,
+ 	}
+ };
+ 
+@@ -748,7 +756,6 @@ static int mtk_mdp_m2m_s_fmt_mplane(struct file *file, void *fh,
+ 		mtk_mdp_err("[%d] try_fmt failed, type:%d", ctx->id, f->type);
+ 		return -EINVAL;
+ 	}
+-	frame->fmt = fmt;
+ 
+ 	/*
+ 	 * Allocated buffers have the plane count and sizes of the format they
+@@ -760,6 +767,8 @@ static int mtk_mdp_m2m_s_fmt_mplane(struct file *file, void *fh,
+ 		return -EBUSY;
+ 	}
+ 
++	frame->fmt = fmt;
++
+ 	pix_mp = &f->fmt.pix_mp;
+ 	for (i = 0; i < frame->fmt->num_planes; i++) {
+ 		frame->payload[i] = pix_mp->plane_fmt[i].sizeimage;
+diff --git a/drivers/media/platform/mediatek/vcodec/decoder/vdec/vdec_vp9_if.c b/drivers/media/platform/mediatek/vcodec/decoder/vdec/vdec_vp9_if.c
+index 150f90f04..539b4e050 100644
+--- a/drivers/media/platform/mediatek/vcodec/decoder/vdec/vdec_vp9_if.c
++++ b/drivers/media/platform/mediatek/vcodec/decoder/vdec/vdec_vp9_if.c
+@@ -1187,7 +1187,8 @@ static int vdec_vp9_decode(void *h_vdec, struct mtk_vcodec_mem *bs,
+ 	inst->total_frm_cnt++;
+ 
+ DECODE_ERROR:
+-	if (ret < 0)
++	/* also for a positive error, the status the firmware returned */
++	if (ret)
+ 		vp9_add_to_fb_free_list(inst, fb);
+ 
+ 	return ret;
+diff --git a/drivers/media/platform/mediatek/vpu/mtk_vpu.c b/drivers/media/platform/mediatek/vpu/mtk_vpu.c
+index 5935089be..af8d64a6b 100644
+--- a/drivers/media/platform/mediatek/vpu/mtk_vpu.c
++++ b/drivers/media/platform/mediatek/vpu/mtk_vpu.c
+@@ -759,6 +759,12 @@ int vpu_load_firmware(struct platform_device *pdev)
+ 
+ 	mutex_lock(&vpu->vpu_mutex);
+ 
++	/* another client may have loaded it while the mutex was dropped */
++	if (vpu->fw_loaded) {
++		ret = 0;
++		goto OUT_LOAD_FW;
++	}
++
+ 	run->signaled = false;
+ 	dev_dbg(vpu->dev, "firmware request\n");
+ 	/* Downloading program firmware to device*/
+@@ -775,7 +781,6 @@ int vpu_load_firmware(struct platform_device *pdev)
+ 		goto OUT_LOAD_FW;
+ 	}
+ 
+-	vpu->fw_loaded = true;
+ 	/* boot up vpu */
+ 	vpu_ipi_forget(vpu);
+ 	vpu_cfg_writel(vpu, 0x0, HOST_TO_VPU);
+@@ -785,15 +790,19 @@ int vpu_load_firmware(struct platform_device *pdev)
+ 					       run->signaled,
+ 					       msecs_to_jiffies(INIT_TIMEOUT_MS)
+ 					       );
+-	if (ret == 0) {
+-		ret = -ETIME;
+-		dev_err(dev, "wait vpu initialization timeout!\n");
+-		goto OUT_LOAD_FW;
+-	} else if (-ERESTARTSYS == ret) {
+-		dev_err(dev, "wait vpu interrupted by a signal!\n");
++	if (ret <= 0) {
++		/* stop it, so that the next open tries again */
++		vpu_cfg_writel(vpu, 0x0, VPU_RESET);
++		if (ret == 0) {
++			ret = -ETIME;
++			dev_err(dev, "wait vpu initialization timeout!\n");
++		} else {
++			dev_err(dev, "wait vpu interrupted by a signal!\n");
++		}
+ 		goto OUT_LOAD_FW;
+ 	}
+ 
++	vpu->fw_loaded = true;
+ 	ret = 0;
+ 	dev_info(dev, "vpu is ready. Fw version %s\n", run->fw_ver);
+ 
+diff --git a/drivers/watchdog/mtk_wdt.c b/drivers/watchdog/mtk_wdt.c
+index 22eae58c8..48ef45d6c 100644
+--- a/drivers/watchdog/mtk_wdt.c
++++ b/drivers/watchdog/mtk_wdt.c
+@@ -77,6 +77,30 @@
+ static bool nowayout = WATCHDOG_NOWAYOUT;
+ static unsigned int timeout;
+ 
++/*
++ * What a running watchdog does across system sleep (suspend-to-idle included):
++ *
++ *   0  stopped before the devices are suspended and started after they are
++ *      resumed, which is what this driver always did. A device callback that
++ *      hangs on the way down or up then hangs the machine for good.
++ *   1  stopped only while the machine is asleep: it is reloaded when the
++ *      transition starts, runs through the suspend and resume callbacks of
++ *      every device, is stopped in the noirq phase and started again first
++ *      thing in the noirq phase of the resume. Whoever feeds it is frozen all
++ *      that time, so each half of the transition has one timeout to finish in.
++ *   2  never stopped: a sleep that lasts longer than the timeout ends in a
++ *      reset. For testing wake-up sources with a safety net.
++ *
++ * Read once per transition, in the prepare phase.
++ */
++enum {
++	MTK_WDT_SUSPEND_STOP,
++	MTK_WDT_SUSPEND_GUARD,
++	MTK_WDT_SUSPEND_RUN,
++};
++
++static unsigned int suspend_guard = MTK_WDT_SUSPEND_GUARD;
++
+ struct mtk_wdt_dev {
+ 	struct watchdog_device wdt_dev;
+ 	void __iomem *wdt_base;
+@@ -88,6 +112,7 @@ struct mtk_wdt_dev {
+ 	bool has_swsysrst_en;
+ 	const u8 *toprgu_sw_rst_tb;
+ 	int toprgu_sw_rst_num;
++	unsigned int suspend_guard;
+ };
+ 
+ struct mtk_wdt_data {
+@@ -592,23 +617,63 @@ static int mtk_wdt_probe(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
++static bool mtk_wdt_counting(struct mtk_wdt_dev *mtk_wdt)
++{
++	return watchdog_active(&mtk_wdt->wdt_dev) ||
++	       watchdog_hw_running(&mtk_wdt->wdt_dev);
++}
++
++static int mtk_wdt_prepare(struct device *dev)
++{
++	struct mtk_wdt_dev *mtk_wdt = dev_get_drvdata(dev);
++
++	mtk_wdt->suspend_guard = min_t(unsigned int, suspend_guard, MTK_WDT_SUSPEND_RUN);
++
++	/* user space is frozen by now and gave it its last reload up to a period ago */
++	if (mtk_wdt->suspend_guard != MTK_WDT_SUSPEND_STOP &&
++	    mtk_wdt_counting(mtk_wdt))
++		mtk_wdt_ping(&mtk_wdt->wdt_dev);
++
++	return 0;
++}
++
+ static int mtk_wdt_suspend(struct device *dev)
+ {
+ 	struct mtk_wdt_dev *mtk_wdt = dev_get_drvdata(dev);
+ 
+-	if (watchdog_active(&mtk_wdt->wdt_dev) ||
+-	    watchdog_hw_running(&mtk_wdt->wdt_dev))
++	if (!mtk_wdt_counting(mtk_wdt))
++		return 0;
++
++	if (mtk_wdt->suspend_guard == MTK_WDT_SUSPEND_STOP)
+ 		mtk_wdt_stop(&mtk_wdt->wdt_dev);
++	else
++		mtk_wdt_ping(&mtk_wdt->wdt_dev);
+ 
+ 	return 0;
+ }
+ 
+-static int mtk_wdt_resume(struct device *dev)
++static int mtk_wdt_suspend_noirq(struct device *dev)
++{
++	struct mtk_wdt_dev *mtk_wdt = dev_get_drvdata(dev);
++
++	if (!mtk_wdt_counting(mtk_wdt))
++		return 0;
++
++	if (mtk_wdt->suspend_guard == MTK_WDT_SUSPEND_GUARD)
++		mtk_wdt_stop(&mtk_wdt->wdt_dev);
++	else if (mtk_wdt->suspend_guard == MTK_WDT_SUSPEND_RUN)
++		mtk_wdt_ping(&mtk_wdt->wdt_dev);
++
++	return 0;
++}
++
++static int mtk_wdt_resume_noirq(struct device *dev)
+ {
+ 	struct mtk_wdt_dev *mtk_wdt = dev_get_drvdata(dev);
+ 
+-	if (watchdog_active(&mtk_wdt->wdt_dev) ||
+-	    watchdog_hw_running(&mtk_wdt->wdt_dev)) {
++	/* the register writes of a start are harmless on one that still runs */
++	if (mtk_wdt->suspend_guard != MTK_WDT_SUSPEND_STOP &&
++	    mtk_wdt_counting(mtk_wdt)) {
+ 		mtk_wdt_start(&mtk_wdt->wdt_dev);
+ 		mtk_wdt_ping(&mtk_wdt->wdt_dev);
+ 	}
+@@ -616,6 +681,30 @@ static int mtk_wdt_resume(struct device *dev)
+ 	return 0;
+ }
+ 
++static int mtk_wdt_resume(struct device *dev)
++{
++	struct mtk_wdt_dev *mtk_wdt = dev_get_drvdata(dev);
++
++	if (!mtk_wdt_counting(mtk_wdt))
++		return 0;
++
++	if (mtk_wdt->suspend_guard == MTK_WDT_SUSPEND_STOP)
++		mtk_wdt_start(&mtk_wdt->wdt_dev);
++	mtk_wdt_ping(&mtk_wdt->wdt_dev);
++
++	return 0;
++}
++
++static void mtk_wdt_complete(struct device *dev)
++{
++	struct mtk_wdt_dev *mtk_wdt = dev_get_drvdata(dev);
++
++	/* the last reload before user space is thawed and takes over again */
++	if (mtk_wdt->suspend_guard != MTK_WDT_SUSPEND_STOP &&
++	    mtk_wdt_counting(mtk_wdt))
++		mtk_wdt_ping(&mtk_wdt->wdt_dev);
++}
++
+ static const struct of_device_id mtk_wdt_dt_ids[] = {
+ 	{ .compatible = "mediatek,mt2712-wdt", .data = &mt2712_data },
+ 	{ .compatible = "mediatek,mt6589-wdt", .data = &mt6589_data },
+@@ -633,8 +722,12 @@ static const struct of_device_id mtk_wdt_dt_ids[] = {
+ };
+ MODULE_DEVICE_TABLE(of, mtk_wdt_dt_ids);
+ 
+-static DEFINE_SIMPLE_DEV_PM_OPS(mtk_wdt_pm_ops,
+-				mtk_wdt_suspend, mtk_wdt_resume);
++static const struct dev_pm_ops mtk_wdt_pm_ops = {
++	.prepare = pm_sleep_ptr(mtk_wdt_prepare),
++	.complete = pm_sleep_ptr(mtk_wdt_complete),
++	SYSTEM_SLEEP_PM_OPS(mtk_wdt_suspend, mtk_wdt_resume)
++	NOIRQ_SYSTEM_SLEEP_PM_OPS(mtk_wdt_suspend_noirq, mtk_wdt_resume_noirq)
++};
+ 
+ static struct platform_driver mtk_wdt_driver = {
+ 	.probe		= mtk_wdt_probe,
+@@ -650,6 +743,10 @@ module_platform_driver(mtk_wdt_driver);
+ module_param(timeout, uint, 0);
+ MODULE_PARM_DESC(timeout, "Watchdog heartbeat in seconds");
+ 
++module_param(suspend_guard, uint, 0644);
++MODULE_PARM_DESC(suspend_guard,
++		 "Across system sleep: 0 = stopped for the whole transition, 1 = stopped only while asleep (default), 2 = never stopped");
++
+ module_param(nowayout, bool, 0);
+ MODULE_PARM_DESC(nowayout, "Watchdog cannot be stopped once started (default="
+ 			__stringify(WATCHDOG_NOWAYOUT) ")");
+-- 
+2.56.1
+

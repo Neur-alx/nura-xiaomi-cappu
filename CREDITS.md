@@ -9,7 +9,7 @@ This port builds on extensive upstream and community work. External contribution
 - **Todd Chamberlain (`t-chamb`)** — [`t-chamb/linux`](https://github.com/t-chamb/linux), [`t-chamb/mipad3-mainline`](https://github.com/t-chamb/mipad3-mainline)
   - Mi Pad 3 (`cappu`) / MT8176 base bringup and initial `mt8176-xiaomi-cappu.dts`
   - `mtk-cpu-mtcmos` MT8176 support, `pmdomain` handover, `mediatek-drm` `DISP_SPLIT` / `UFO_LR`, dual-link `mtk_dsi`, Sharp `NT35523` panel driver (`patches/0008`–`0018`)
-  - MT8176 audio (`mt8173-cappu`, `tfa989x`), camera stack (`phy-mtk-mipi-csi-mt8173`, `seninf-mt8173`, `camsv-mt8173`, `s5k3l8`, `s5k5e8`, `mt8173.dtsi`), `vpu`/`vcodec`/`mdp`/`videobuf2`, and runtime/PM/panel/sensor/USB fixes (`patches/0049`–`0052`)
+  - MT8176 audio (`mt8173-cappu`, `tfa989x`), camera stack (`phy-mtk-mipi-csi-mt8173`, `seninf-mt8173`, `camsv-mt8173`, `s5k3l8`, `s5k5e8`, `mt8173.dtsi`), `vpu`/`vcodec`/`mdp`/`videobuf2`, and runtime/PM/panel/sensor/USB/watchdog fixes (`patches/0049`–`0052`, `0057`)
 - **Ryan Brue (`ryanabx`)** — [`ryanabx/linux` (`ryanabx/devices/amazon-suez`)](https://github.com/ryanabx/linux/tree/ryanabx/devices/amazon-suez)
   - MT8173/MT8176 pinctrl, USB `mtu3`, PSCI/CPU MTCMOS power sequencing (`patches/0004`–`0007`)
   - PowerVR `mfgtop`, firmware IRQ wait, queue lock, system-sleep PM, reset/close hardening (`patches/0020`–`0022`, `0031`, `0044`)
@@ -23,7 +23,7 @@ This port builds on extensive upstream and community work. External contribution
 ### Authored for This Port (Alex Novak)
 
 - Bringup, watchdog, timer, IOMMU/M4U handover, `MT6397` poweroff, `TUSB320` USB-C fix, `mtk-vpu` MD32 SRAM power-on, `DW9763` VCM (`dw9714`), `mtk-socinfo` MT8176, `edt-ft5x06` virtual keys, `SENINF` MCLK provider, `s5k3l8`/`s5k5e8` `powered` resume guard, `mtk_mdp_comp` `pm_runtime` fix, and `#52` `vcodec`/`vpu`/`mdp`/`mtu3` fixes (`patches/0001`–`0003`, `0019`, `0025`, `0029`–`0030`, `0036`–`0037`, `0040`–`0043`, `0053`–`0056`)
-- `mt8176-xiaomi-cappu.dts` thermal tuning (`cpu-thermal` `sustainable-power`, passive trip, A53/A72 weights), `DW9763` `lens-focus`, `edt-ft5x06` panel follower, and kernel config fragment (`kernel-config/m1-cappu.fragment`)
+- `mt8176-xiaomi-cappu.dts` thermal tuning (`cpu-thermal` `sustainable-power`, passive trip, A53/A72 weights), `DW9763` `lens-focus`, `edt-ft5x06` panel follower, `#53` Wi-Fi SDR104/OOB IRQ, USB host/eye-vrt, sensor `mount-matrix`, white status LED, `vgp4`/`vgp6` pinning (`patches/0058`), and kernel config fragment (`kernel-config/m1-cappu.fragment`)
 
 ## Mesa (PowerVR GX6250 Vulkan & Zink)
 
@@ -46,6 +46,12 @@ This port builds on extensive upstream and community work. External contribution
 - `mesa-patches/0008-zink-prevent-attachment-shadow-blit-recursion.patch` — Zink attachment shadow blit recursion fix
 
 ## GStreamer (`gst-plugins-good`)
+
+### External Contributors
+
+- **Todd Chamberlain (`t-chamb`)** — [`t-chamb/mipad3-mainline`](https://github.com/t-chamb/mipad3-mainline) (`ubuntu/gst-plugins-good/patches/`)
+  - `gst-patches/0003-v4l2-size-each-plane-s-memory-at-the-plane-size.patch` — size each multi-plane memory at `plane_size` to prevent out-of-bounds writes on `mtk-vcodec-enc` padding
+  - `gst-patches/0004-v4l2videoenc-ask-for-the-stream-header-with-the-first-frame.patch` — use `V4L2_MPEG_VIDEO_HEADER_MODE_JOINED_WITH_1ST_FRAME` when supported so the first IDR frame is not dropped
 
 ### Authored for This Port (Alex Novak)
 
