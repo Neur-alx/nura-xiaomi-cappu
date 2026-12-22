@@ -1,0 +1,28 @@
+From: Alex Novak <neur-alx@agentmail.to>
+Subject: [PATCH] pvr: mark GX6250 (4.40.2.51) conformant for device packaging
+
+Add PVR_BVNC_PACK(4, 40, 2, 51) (PowerVR Rogue GX6250) to
+pvr_device_is_conformant() so Zink, Settings -> About, and sandboxed
+helper processes select the PowerVR Vulkan driver without requiring
+PVR_I_WANT_A_BROKEN_VULKAN_DRIVER=1 in every environment.
+
+NOTE: Device-package-only patch. NOT intended for upstream Mesa.
+
+SPDX-License-Identifier: MIT
+---
+ src/imagination/vulkan/pvr_physical_device.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/src/imagination/vulkan/pvr_physical_device.c b/src/imagination/vulkan/pvr_physical_device.c
+--- a/src/imagination/vulkan/pvr_physical_device.c
++++ b/src/imagination/vulkan/pvr_physical_device.c
+@@ -1137,6 +1137,7 @@ static bool pvr_device_is_conformant(const struct pvr_device_info *info)
+ {
+    const uint64_t bvnc = pvr_get_packed_bvnc(info);
+    switch (bvnc) {
++   case PVR_BVNC_PACK(4, 40, 2, 51):
+    case PVR_BVNC_PACK(36, 52, 104, 182):
+    case PVR_BVNC_PACK(36, 53, 104, 796):
+       return true;
+-- 
+2.49.0

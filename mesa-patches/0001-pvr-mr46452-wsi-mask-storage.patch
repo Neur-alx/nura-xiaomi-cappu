@@ -1,3 +1,7 @@
+From: Icenowy Zheng <zhengxingda@iscas.ac.cn>
+Date: Wed, 18 Nov 2026 23:51:10 +0800
+Subject: [PATCH] pvr: override WSI image usage to mask STORAGE
+
 # SPDX-License-Identifier: MIT
 # Mesa 26.3.2 patch: PowerVR WSI mask storage usage (upstream Mesa MR !46452)
 # Allows compositors/clients to create WSI swapchains without failing on

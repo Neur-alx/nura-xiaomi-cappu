@@ -1,3 +1,6 @@
+From: Alex Novak <neur-alx@agentmail.to>
+Subject: [PATCH] pvr: treat VK_PIPELINE_STAGE_2_NONE signal stageMask as all bits
+
 # SPDX-License-Identifier: MIT
 # Mesa 26.3.2 patch: treat VK_PIPELINE_STAGE_2_NONE (0) signal stageMask as
 # PVR_PIPELINE_STAGE_ALL_BITS in pvr_process_queue_signals().

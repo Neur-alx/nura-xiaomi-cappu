@@ -1,3 +1,6 @@
+From: Alex Novak <neur-alx@agentmail.to>
+Subject: [PATCH] pvr: expose linear filter feature bit for dmabuf formats
+
 # SPDX-License-Identifier: MIT
 # Mesa 26.3.2 patch: expose VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_FILTER_LINEAR_BIT
 # alongside the IMG 2D bit on PowerVR so Wayland compositors (wlroots) can

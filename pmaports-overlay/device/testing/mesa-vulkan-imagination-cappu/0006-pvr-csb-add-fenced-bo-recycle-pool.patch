@@ -1,3 +1,6 @@
+From: Alex Novak <neur-alx@agentmail.to>
+Subject: [PATCH] pvr: add fenced CSB BO recycle pool
+
 # SPDX-License-Identifier: MIT
 # Mesa 26.3.2 patch: add a fenced CSB BO recycle pool per PowerVR device so
 # control stream buffers are reused after GPU completion instead of churning

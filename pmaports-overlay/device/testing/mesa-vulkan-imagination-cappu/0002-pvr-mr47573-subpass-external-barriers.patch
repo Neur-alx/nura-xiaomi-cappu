@@ -1,3 +1,7 @@
+From: Icenowy Zheng <zhengxingda@iscas.ac.cn>
+Date: Thu, 17 Dec 2026 23:58:29 +0800
+Subject: [PATCH] pvr: handle VK_SUBPASS_EXTERNAL dependencies as begin/end
+
 # SPDX-License-Identifier: MIT
 # Mesa 26.3.2 patch: PowerVR subpass external barriers (upstream Mesa MR !47573)
 # Fixes subpass external dependency barrier handling on Rogue GX6250.

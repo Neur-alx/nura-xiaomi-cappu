@@ -41,6 +41,22 @@ source="
 	0004-pvr-drm-deferred-fenced-vma-unmap.patch
 	0005-pvr-queue-treat-none-signal-stagemask-as-all-bits.patch
 	0006-pvr-csb-add-fenced-bo-recycle-pool.patch
+	0007-pvr-enable-gx6250-without-broken-driver-env.patch
+	cappu-0001-pvr-zink-util-Android-bring-up-changes-for-the-Mi-Pa.patch
+	cappu-0002-pvr-honour-the-plane-offset-of-explicit-DRM-format-m.patch
+	cappu-0004-pvr-explicit-DRM-format-modifier-layouts-of-multi-pl.patch
+	cappu-0005-pvr-reject-the-modifier-layouts-the-driver-would-mis.patch
+	cappu-0006-pvr-sample-a-plane-view-of-a-multi-planar-image-from.patch
+	cappu-0007-pco-write-stores-through-on-cores-with-SLC-MCU-cache.patch
+	cappu-0008-pvr-keep-the-triangle-merging-flag-in-step-with-the-.patch
+	cappu-0009-pco-pvr-don-t-count-color-write-enable-as-a-framebuf.patch
+	cappu-0010-pco-pvr-make-a-shader-that-leaves-a-color-output-alo.patch
+	cappu-0011-pco-pvr-get-early-fragment-test-shaders-that-write-t.patch
+	cappu-0012-pco-pvr-lower-alpha-to-coverage-only-if-it-can-be-en.patch
+	cappu-0013-pco-only-feed-back-to-the-ISP-from-shaders-that-disc.patch
+	cappu-0014-pco-pvr-leave-the-sample-check-out-for-a-static-sing.patch
+	cappu-0015-pco-add-a-pass-that-has-uniform-buffer-ranges-preloa.patch
+	cappu-0016-pvr-preload-uniform-buffer-ranges-into-shared-regist.patch
 "
 builddir="$srcdir/mesa-$pkgver"
 
@@ -73,10 +89,26 @@ package() {
 
 sha512sums="
 5310730e3f3e4b8c258667dc0d38cb363da9ba29898ab20f47616e229817ca023ba6b2e660abf4392f72911e3211320d36ead699d09a615b3316060cbfd3b31a  mesa-26.3.2.tar.xz
-060a42f7b430ba38fb27b3fa3ab8ec636c890fd01c3a17ecd63fda1ee430680ef20b58a4f840eed33d5acc1fb6190ac36f8b4099ac6cc6995f90e41b8f8657e2  0001-pvr-mr46452-wsi-mask-storage.patch
-8d2edc333c3bede26cf64fec4b5ca7c25d6c152e2d2f48d491338ed799add56863767b3bc2ae8e29ac691536e3efc529c5ceaa1bb6a8ff4951274b93b33b6328  0002-pvr-mr47573-subpass-external-barriers.patch
-3f5b7023f4740069c6d47cab1db8a22efc13c60dbc85e94967505952f01923cd0dd6686c3216bcf48452c9105726795657bb9a29e960e9b4d35967abf308580c  0003-pvr-formats-expose-linear-filter-for-dmabuf.patch
-d838082c4bb5afa6d77fd59388ea37be831a76ea57b9c8182a534a6a02412d7cdef86eceeda788d0d38ebdd0f34f6f5077c7584ea40b418c3c3c2cc779549c35  0004-pvr-drm-deferred-fenced-vma-unmap.patch
-05814c66d64996d43ee0129b4b8f28ffc83e477a7be641c9a3df088ccd0784b98f111ceb8baa983fb92c034a662a3bc18f373d1dae92d1dc1eefcb2ded62d762  0005-pvr-queue-treat-none-signal-stagemask-as-all-bits.patch
-f62e74addd956ed91b4e344ed6c9ac773cdf0381851dd0d3344e183b24a4218b90b4a6e46c2180ec52aaf6caccb06044d2be945f0eb0c25d37e7a2b8532e3ec2  0006-pvr-csb-add-fenced-bo-recycle-pool.patch
+0d38373878250f09957b858adcb596cd47a6553f474aca4c27d3df3fb896178332f61c68590908cd02cdcbeb0cd72441f17dd864be498c9fe26788b776cc9ec6  0001-pvr-mr46452-wsi-mask-storage.patch
+c4ac9501737a44390c7969990ed650036bbc3daf3086b2b5bb2947848f2ac547bbe0c3d21f56c3b645e5cde614affc7e1977564c1f24647a99f698220932bcbf  0002-pvr-mr47573-subpass-external-barriers.patch
+0a6460906e3878574cd34edf2846b55e2b57022e7bbc135397ada407153f833a04cbb401ff42ae4ad9bf2aa4a46b06c96785986b981c1b15c77b9a53b46c283d  0003-pvr-formats-expose-linear-filter-for-dmabuf.patch
+7a0de869da2b530fd066125b1250e638524c33ab28f4045727588f62cad1240d2366340ea4237ddb87c3ceefca829da9bcdee7ec80b6182f89c681a7c2f2974b  0004-pvr-drm-deferred-fenced-vma-unmap.patch
+c64633cdaa992977ac2733d83b4ab00d58706fa59f37218522bf16c95d4eb0a62300a648ec9278d83a3d99fe08386b2986103fab2830faea4c37ba1313be3879  0005-pvr-queue-treat-none-signal-stagemask-as-all-bits.patch
+402d31bb817c55652598fff80543426f4eeb457153e6fd45a14388699e86b5c7a62b49c217755209e5b1a6a790d750ec570019f096671a61ed72f4436f5e68aa  0006-pvr-csb-add-fenced-bo-recycle-pool.patch
+b24a6b607ee936340175ac1153f88f4195d1eb220a37b4c3558fcba0782810ca6e0824910b8dea2c0dcaf1f5f592276386cfae7802d97a6aefb993522315ee1e  0007-pvr-enable-gx6250-without-broken-driver-env.patch
+742a93c4f3ddd93d312d8ab45eda283051e973b9953c26138519ed259e628c52b1f23cbf044e011719d76a91cbb6e341ca18df1e7fe2950b847fbc4dae1cb84f  cappu-0001-pvr-zink-util-Android-bring-up-changes-for-the-Mi-Pa.patch
+0b56cee6a09fdc0b7214463eeccddb94193d199658148d52d941eaf8b5cd5433b678866f82b8bfa9202622c73a3bd4f315058a71454e2e3092e0e9c3cf4802e3  cappu-0002-pvr-honour-the-plane-offset-of-explicit-DRM-format-m.patch
+d88b99d79da55c9035637217795de9c4484663f6d02c7d0c93202c11c2be05830fd5554c4e8d189b3d810b18d7a77779c960a010d5366117af994aea951672b4  cappu-0004-pvr-explicit-DRM-format-modifier-layouts-of-multi-pl.patch
+e8f243773bbaca4d908cb8f1ae468f29235f9bfabde3d54b12604b3d708a5a0a0d57109578fb1f8f67edbc78d8222e3ba98e71d4228fa9caf5039ba24d38a244  cappu-0005-pvr-reject-the-modifier-layouts-the-driver-would-mis.patch
+83803abf8cad0223b0bcf2765938ae55c3107aae6613e60b6e42f0883efe043b64c5a9057aee375df5e7aa1809258d9c36f5a58dfd47af3e26035a66a705fd29  cappu-0006-pvr-sample-a-plane-view-of-a-multi-planar-image-from.patch
+dff840020f03ef6d3e0d56ed250f40173c0f92f9d3d95e5af49cbc9b9b1b51fc978c8d95cb5fc9c40166d3641b26804ff69d9cc539f1c683777069f2943e63dd  cappu-0007-pco-write-stores-through-on-cores-with-SLC-MCU-cache.patch
+070747048c978af964ea2f00a9903e22fc77ccaac593879bf420d251829ada4534db3f57c6afa53b389a75e6d14edb035f3abf497f9fc2eb90c0e17ac5660501  cappu-0008-pvr-keep-the-triangle-merging-flag-in-step-with-the-.patch
+9cb66847de3de282feea9a41910224bcaf7c3970efd4237f9bed6b90c50a1460546abfbc25f191c4c262eb96e617e3a7c5b3c540d34939653c741c02e04fde3e  cappu-0009-pco-pvr-don-t-count-color-write-enable-as-a-framebuf.patch
+f8bef4889bd361052e0dd5054040ea07d2e5c4757468dddd52f95ef8224fbcb95ccbbab8a94e89b677a7978b20df1b4d5042f98351a876e0fa20c68a1d15dba0  cappu-0010-pco-pvr-make-a-shader-that-leaves-a-color-output-alo.patch
+3a47b727adcbd7d2e2a01af0c52c14be0a1b2d4372151fb19ffc181f77f5cebe3b13c43c6a9362ec5cd3f1498c5e551ee6afcb30a7c82a108eff391769211664  cappu-0011-pco-pvr-get-early-fragment-test-shaders-that-write-t.patch
+de13c809b485110cfedce718e0040962784acf2a6ada14cf9581dab516f4e36c7eb42156aa26bad7980f79a313b30f70cdf48e65ff0a6d1d0f455469523ff19c  cappu-0012-pco-pvr-lower-alpha-to-coverage-only-if-it-can-be-en.patch
+8e24d0afe3fc5765ab303a9abe8f7abfd301c580f39d6efee9430d5bc2c7737706c40b93906507eb270c8ff1f72afb2fac0ab782108bdce526bef201cae7846c  cappu-0013-pco-only-feed-back-to-the-ISP-from-shaders-that-disc.patch
+0595c038216e62a165f56f19549d333d2974ca62f119121e78b3c51fb4b35fc057916da47f6a4106b70ed93cf0ab18b81a60dd4326a971523a84e77593ecf9c4  cappu-0014-pco-pvr-leave-the-sample-check-out-for-a-static-sing.patch
+801b7f072a3dd7b5334a43cadad6b2e3c0e8acb5ad381a69f90cacb1390faea4865aaf2d5550e5b598fe9c3f6a377909aebf1c486cf82af321bd28eadb01a794  cappu-0015-pco-add-a-pass-that-has-uniform-buffer-ranges-preloa.patch
+b779f47603e7b2e858336954377d9805995619e08421725baf6da1f58415dc86564e120772f73a20c4b03858470952e591117e64a22cf25a92122a2a713826e4  cappu-0016-pvr-preload-uniform-buffer-ranges-into-shared-regist.patch
 "
