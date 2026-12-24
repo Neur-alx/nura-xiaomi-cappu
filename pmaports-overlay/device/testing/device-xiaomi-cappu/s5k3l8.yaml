@@ -38,8 +38,9 @@ algorithms:
       # Contrast AF tuning for the DW9714 VCM (focus_absolute 0..1023,
       # power-on / default position 400).
       startPosition: 400
-      stepCoarse: 70
-      stepFine: 15
+      stepProbe: 30
+      stepCoarse: 40
+      stepFine: 12
       settleFrames: 2
       sceneChangePercent: 20
 ...

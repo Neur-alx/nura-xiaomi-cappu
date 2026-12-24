@@ -1,11 +1,8 @@
 From: Alex Novak <neur-alx@agentmail.to>
-Subject: [PATCH] softisp, simple: add lens control and contrast AF
+Subject: [PATCH] softisp: simple: add lens control and contrast AF
 
-Add horizontal green gradient sharpness accumulation to SwStatsCpu,
-implement a bidirectional contrast-based AF algorithm using core
-libcamera AF controls in the SoftISP IPA, and attach the rear camera
-CameraLens (with fallback for unlinked MEDIA_ENT_F_LENS entities) in
-the simple pipeline handler.
+Add contrast-based autofocus (af.h/af.cpp) with Laplacian focus stats in
+SwStatsCpu and V4L2 lens control wiring in the simple pipeline handler.
 
 Signed-off-by: Alex Novak <neur-alx@agentmail.to>
 ---
@@ -179,16 +176,18 @@ Signed-off-by: Alex Novak <neur-alx@agentmail.to>
  #include "libcamera/internal/camera_manager.h"
  #include "libcamera/internal/camera_sensor.h"
  #include "libcamera/internal/camera_sensor_properties.h"
-@@ -301,4 +302,9 @@
- 	unsigned int streamIndex(const Stream *stream) const
- 	{
+@@ -302,6 +303,11 @@
  		return stream - &streams_.front();
-+	}
-+
+ 	}
+ 
 +	CameraLens *focusLens() const
 +	{
 +		return focusLens_ ? focusLens_.get() : (sensor_ ? sensor_->focusLens() : nullptr);
- 	}
++	}
++
+ 	struct Entity {
+ 		/* The media entity, always valid. */
+ 		MediaEntity *entity;
 @@ -345,6 +351,8 @@
  	 */
  	std::list<Entity> entities_;
@@ -314,9 +313,9 @@ Signed-off-by: Alex Novak <neur-alx@agentmail.to>
  		for (SimpleCameraData::Entity &entity : data->entities_)
  			entities.insert(entity.entity);
  
---- a/src/ipa/softisp/algorithms/af.h
+--- /dev/null
 +++ b/src/ipa/softisp/algorithms/af.h
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,84 @@
 +/* SPDX-License-Identifier: LGPL-2.1-or-later */
 +/*
 + * Software ISP contrast-based autofocus algorithm
@@ -351,37 +350,59 @@ Signed-off-by: Alex Novak <neur-alx@agentmail.to>
 +private:
 +	enum class State {
 +		Idle,
-+		CoarseScan,
-+		FineScan,
++		Probe,
++		HillClimb,
++		FallbackSweep,
++		Fine,
 +		Locked,
 +	};
 +
-+	void startScan(IPAContext &context);
++	void startProbe(IPAContext &context, int32_t anchorPos, uint32_t frame);
++	void moveLens(IPAContext &context, int32_t pos, uint32_t frame);
++	void lockFocus(IPAContext &context, int32_t pos, uint64_t sharpness, uint32_t frame);
 +
 +	int32_t startPosition_ = 400;
-+	int32_t stepCoarse_ = 70;
-+	int32_t stepFine_ = 15;
++	int32_t stepProbe_ = 30;
++	int32_t stepCoarse_ = 40;
++	int32_t stepFine_ = 12;
 +	int32_t settleFrames_ = 2;
 +	uint32_t sceneChangePercent_ = 20;
++	uint32_t cooldownFrames_ = 16;
 +
 +	State state_ = State::Idle;
 +	int32_t mode_ = 0;
 +	int32_t currentPos_ = 400;
-+	int32_t scanTarget_ = 150;
-+	int32_t scanEnd_ = 850;
 +	int32_t bestPos_ = 400;
 +	uint64_t bestSharpness_ = 0;
 +	uint64_t lockedSharpness_ = 0;
-+	int32_t settleCounter_ = 0;
++
++	/* Probe phase bookkeeping */
++	int32_t probeStep_ = 0;
++	int32_t probeAnchor_ = 400;
++	uint64_t probeBase_ = 0;
++	uint64_t probePlus_ = 0;
++
++	/* Hill climb / fallback sweep */
++	int32_t climbDir_ = 1;
++	int32_t sweepEnd_ = 720;
++
++	/* Fine phase bookkeeping */
++	int32_t fineStep_ = 0;
++	int32_t fineAnchor_ = 400;
++
++	/* Frame-based settling & cooldown */
++	uint32_t lastMoveFrame_ = 0;
++	uint32_t lockFrame_ = 0;
++	bool hasMoved_ = false;
 +	int32_t sceneChangeCount_ = 0;
 +};
 +
 +} /* namespace ipa::softisp::algorithms */
 +
 +} /* namespace libcamera */
---- a/src/ipa/softisp/algorithms/af.cpp
+--- /dev/null
 +++ b/src/ipa/softisp/algorithms/af.cpp
-@@ -0,0 +1,200 @@
+@@ -0,0 +1,314 @@
 +/* SPDX-License-Identifier: LGPL-2.1-or-later */
 +/*
 + * Software ISP contrast-based autofocus algorithm
@@ -401,16 +422,29 @@ Signed-off-by: Alex Novak <neur-alx@agentmail.to>
 +
 +namespace ipa::softisp::algorithms {
 +
++namespace {
++
++constexpr int32_t kMinPos = 100;
++constexpr int32_t kMaxPos = 850;
++constexpr int32_t kSweepStart = 180;
++constexpr int32_t kSweepEnd = 720;
++constexpr int32_t kSweepStep = 60;
++
++} /* namespace */
++
 +int Af::init(IPAContext &context, const ValueNode &tuningData)
 +{
 +	startPosition_ = tuningData["startPosition"].get<int32_t>(400);
-+	stepCoarse_ = tuningData["stepCoarse"].get<int32_t>(70);
-+	stepFine_ = tuningData["stepFine"].get<int32_t>(15);
++	stepProbe_ = tuningData["stepProbe"].get<int32_t>(30);
++	stepCoarse_ = tuningData["stepCoarse"].get<int32_t>(40);
++	stepFine_ = tuningData["stepFine"].get<int32_t>(12);
 +	settleFrames_ = tuningData["settleFrames"].get<int32_t>(2);
 +	sceneChangePercent_ = tuningData["sceneChangePercent"].get<uint32_t>(20);
++	cooldownFrames_ = tuningData["cooldownFrames"].get<uint32_t>(16);
 +
 +	startPosition_ = std::clamp(startPosition_, 0, 1023);
-+	stepCoarse_ = std::max(stepCoarse_, 10);
++	stepProbe_ = std::max(stepProbe_, 10);
++	stepCoarse_ = std::max(stepCoarse_, 15);
 +	stepFine_ = std::max(stepFine_, 5);
 +	settleFrames_ = std::max(settleFrames_, 1);
 +	sceneChangePercent_ = std::clamp(sceneChangePercent_, 5u, 80u);
@@ -426,10 +460,12 @@ Signed-off-by: Alex Novak <neur-alx@agentmail.to>
 +
 +	LOG(IPASoftAf, Debug)
 +		<< "AF init: start=" << startPosition_
++		<< " probe=" << stepProbe_
 +		<< " coarse=" << stepCoarse_
 +		<< " fine=" << stepFine_
 +		<< " settle=" << settleFrames_
-+		<< " sceneChange=" << sceneChangePercent_ << "%";
++		<< " sceneChange=" << sceneChangePercent_ << "%"
++		<< " cooldown=" << cooldownFrames_;
 +
 +	return 0;
 +}
@@ -440,11 +476,13 @@ Signed-off-by: Alex Novak <neur-alx@agentmail.to>
 +	bestPos_ = startPosition_;
 +	bestSharpness_ = 0;
 +	lockedSharpness_ = 0;
-+	settleCounter_ = 0;
++	lastMoveFrame_ = 0;
++	lockFrame_ = 0;
++	hasMoved_ = false;
 +	sceneChangeCount_ = 0;
 +
 +	if (mode_ == controls::AfModeContinuous) {
-+		startScan(context);
++		startProbe(context, startPosition_, 0);
 +	} else {
 +		state_ = State::Idle;
 +		context.activeState.af.state = controls::AfStateIdle;
@@ -454,22 +492,44 @@ Signed-off-by: Alex Novak <neur-alx@agentmail.to>
 +	return 0;
 +}
 +
-+void Af::startScan(IPAContext &context)
++void Af::moveLens(IPAContext &context, int32_t pos, uint32_t frame)
 +{
-+	state_ = State::CoarseScan;
-+	bestPos_ = startPosition_;
-+	bestSharpness_ = 0;
-+	sceneChangeCount_ = 0;
-+	scanTarget_ = 150;
-+	scanEnd_ = 850;
-+	currentPos_ = scanTarget_;
-+	settleCounter_ = settleFrames_;
-+
-+	context.activeState.af.state = controls::AfStateScanning;
++	currentPos_ = std::clamp(pos, kMinPos, kMaxPos);
++	lastMoveFrame_ = frame;
++	hasMoved_ = true;
 +	context.activeState.af.lensPos = currentPos_;
 +}
 +
-+void Af::queueRequest(IPAContext &context, [[maybe_unused]] const uint32_t frame,
++void Af::startProbe(IPAContext &context, int32_t anchorPos, uint32_t frame)
++{
++	state_ = State::Probe;
++	probeAnchor_ = std::clamp(anchorPos, kMinPos, kMaxPos);
++	probeStep_ = 0;
++	probeBase_ = 0;
++	probePlus_ = 0;
++	bestPos_ = probeAnchor_;
++	bestSharpness_ = 0;
++	sceneChangeCount_ = 0;
++
++	context.activeState.af.state = controls::AfStateScanning;
++	moveLens(context, probeAnchor_, frame);
++}
++
++void Af::lockFocus(IPAContext &context, int32_t pos, uint64_t sharpness, uint32_t frame)
++{
++	moveLens(context, pos, frame);
++	lockedSharpness_ = sharpness;
++	lockFrame_ = frame;
++	state_ = State::Locked;
++	sceneChangeCount_ = 0;
++	context.activeState.af.state = controls::AfStateFocused;
++	LOG(IPASoftAf, Debug)
++		<< "AF locked at " << currentPos_
++		<< " sharpness=" << lockedSharpness_
++		<< " frame=" << frame;
++}
++
++void Af::queueRequest(IPAContext &context, const uint32_t frame,
 +		      [[maybe_unused]] IPAFrameContext &frameContext,
 +		      const ControlList &controls)
 +{
@@ -481,7 +541,7 @@ Signed-off-by: Alex Novak <neur-alx@agentmail.to>
 +			state_ = State::Idle;
 +			context.activeState.af.state = controls::AfStateIdle;
 +		} else if (mode_ == controls::AfModeContinuous && state_ == State::Idle) {
-+			startScan(context);
++			startProbe(context, bestPos_, frame);
 +		}
 +	}
 +
@@ -494,7 +554,7 @@ Signed-off-by: Alex Novak <neur-alx@agentmail.to>
 +	const auto &afTrigger = controls.get(controls::AfTrigger);
 +	if (afTrigger) {
 +		if (*afTrigger == controls::AfTriggerStart && mode_ != controls::AfModeManual) {
-+			startScan(context);
++			startProbe(context, bestPos_, frame);
 +		} else if (*afTrigger == controls::AfTriggerCancel) {
 +			state_ = State::Idle;
 +			context.activeState.af.state = controls::AfStateIdle;
@@ -502,7 +562,7 @@ Signed-off-by: Alex Novak <neur-alx@agentmail.to>
 +	}
 +}
 +
-+void Af::process(IPAContext &context, [[maybe_unused]] const uint32_t frame,
++void Af::process(IPAContext &context, const uint32_t frame,
 +		 [[maybe_unused]] IPAFrameContext &frameContext,
 +		 const SwIspStats *stats,
 +		 ControlList &metadata)
@@ -520,40 +580,113 @@ Signed-off-by: Alex Novak <neur-alx@agentmail.to>
 +		return;
 +	}
 +
-+	if (state_ == State::CoarseScan || state_ == State::FineScan) {
-+		if (settleCounter_ > 0) {
-+			--settleCounter_;
++	/* Frame-based settling: wait until lens has had settleFrames_ to move */
++	if (hasMoved_ && frame < lastMoveFrame_ + static_cast<uint32_t>(settleFrames_)) {
++		metadata.set(controls::AfMode, mode_);
++		metadata.set(controls::AfState, context.activeState.af.state);
++		metadata.set(controls::LensPosition, static_cast<float>(currentPos_) / 102.3f);
++		return;
++	}
++
++	switch (state_) {
++	case State::Idle:
++		break;
++
++	case State::Probe:
++		if (probeStep_ == 0) {
++			probeBase_ = sharpness;
++			bestSharpness_ = sharpness;
++			bestPos_ = currentPos_;
++			probeStep_ = 1;
++			moveLens(context, probeAnchor_ + stepProbe_, frame);
++		} else if (probeStep_ == 1) {
++			probePlus_ = sharpness;
++			if (sharpness > bestSharpness_) {
++				bestSharpness_ = sharpness;
++				bestPos_ = currentPos_;
++			}
++			probeStep_ = 2;
++			moveLens(context, probeAnchor_ - stepProbe_, frame);
 +		} else {
++			const uint64_t probeMinus = sharpness;
 +			if (sharpness > bestSharpness_) {
 +				bestSharpness_ = sharpness;
 +				bestPos_ = currentPos_;
 +			}
 +
-+			const int32_t step = (state_ == State::CoarseScan) ? stepCoarse_ : stepFine_;
-+			if (currentPos_ + step <= scanEnd_) {
-+				currentPos_ += step;
-+				settleCounter_ = settleFrames_;
-+			} else if (state_ == State::CoarseScan) {
-+				state_ = State::FineScan;
-+				scanTarget_ = std::max(0, bestPos_ - stepCoarse_);
-+				scanEnd_ = std::min(1023, bestPos_ + stepCoarse_);
-+				currentPos_ = scanTarget_;
-+				bestSharpness_ = 0;
-+				settleCounter_ = settleFrames_;
++			const uint64_t thresh = probeBase_ * 3 / 100;
++			const bool plusBetter = (probePlus_ > probeBase_ + thresh);
++			const bool minusBetter = (probeMinus > probeBase_ + thresh);
++
++			if (plusBetter || minusBetter) {
++				state_ = State::HillClimb;
++				climbDir_ = (probePlus_ >= probeMinus) ? 1 : -1;
++				moveLens(context, bestPos_ + climbDir_ * stepCoarse_, frame);
 +			} else {
-+				currentPos_ = bestPos_;
-+				lockedSharpness_ = bestSharpness_;
-+				state_ = State::Locked;
-+				sceneChangeCount_ = 0;
-+				context.activeState.af.state = controls::AfStateFocused;
-+				LOG(IPASoftAf, Debug)
-+					<< "AF locked at " << bestPos_
-+					<< " sharpness=" << bestSharpness_;
++				/* Both probes within 3% of base: fallback sweep */
++				state_ = State::FallbackSweep;
++				sweepEnd_ = kSweepEnd;
++				bestSharpness_ = 0;
++				moveLens(context, kSweepStart, frame);
 +			}
-+			context.activeState.af.lensPos = currentPos_;
 +		}
-+	} else if (state_ == State::Locked && mode_ == controls::AfModeContinuous) {
-+		if (lockedSharpness_ > 0) {
++		break;
++
++	case State::HillClimb:
++		if (sharpness > bestSharpness_) {
++			bestSharpness_ = sharpness;
++			bestPos_ = currentPos_;
++			const int32_t nextPos = currentPos_ + climbDir_ * stepCoarse_;
++			if (nextPos >= kMinPos && nextPos <= kMaxPos) {
++				moveLens(context, nextPos, frame);
++				break;
++			}
++		} else if (sharpness < bestSharpness_ * 97 / 100 ||
++			   currentPos_ <= kMinPos || currentPos_ >= kMaxPos) {
++			state_ = State::Fine;
++			fineAnchor_ = bestPos_;
++			fineStep_ = 0;
++			moveLens(context, fineAnchor_ - stepFine_, frame);
++			break;
++		}
++		/* Transition to fine if we reached boundary or sharpness plateaued */
++		state_ = State::Fine;
++		fineAnchor_ = bestPos_;
++		fineStep_ = 0;
++		moveLens(context, fineAnchor_ - stepFine_, frame);
++		break;
++
++	case State::FallbackSweep:
++		if (sharpness > bestSharpness_) {
++			bestSharpness_ = sharpness;
++			bestPos_ = currentPos_;
++		}
++		if (currentPos_ + kSweepStep <= sweepEnd_) {
++			moveLens(context, currentPos_ + kSweepStep, frame);
++		} else {
++			state_ = State::Fine;
++			fineAnchor_ = bestPos_;
++			fineStep_ = 0;
++			moveLens(context, fineAnchor_ - stepFine_, frame);
++		}
++		break;
++
++	case State::Fine:
++		if (sharpness > bestSharpness_) {
++			bestSharpness_ = sharpness;
++			bestPos_ = currentPos_;
++		}
++		if (fineStep_ == 0) {
++			fineStep_ = 1;
++			moveLens(context, fineAnchor_ + stepFine_, frame);
++		} else {
++			lockFocus(context, bestPos_, bestSharpness_, frame);
++		}
++		break;
++
++	case State::Locked:
++		if (mode_ == controls::AfModeContinuous && lockedSharpness_ > 0 &&
++		    frame >= lockFrame_ + cooldownFrames_) {
 +			const uint64_t diff = (sharpness > lockedSharpness_)
 +						? (sharpness - lockedSharpness_)
 +						: (lockedSharpness_ - sharpness);
@@ -562,14 +695,16 @@ Signed-off-by: Alex Novak <neur-alx@agentmail.to>
 +				++sceneChangeCount_;
 +				if (sceneChangeCount_ >= 3) {
 +					LOG(IPASoftAf, Debug)
-+						<< "AF scene change detected (" << sharpness
-+						<< " vs " << lockedSharpness_ << "), rescanning";
-+					startScan(context);
++						<< "AF scene change (" << sharpness
++						<< " vs " << lockedSharpness_
++						<< "), reprobing from " << bestPos_;
++					startProbe(context, bestPos_, frame);
 +				}
 +			} else {
 +				sceneChangeCount_ = 0;
 +			}
 +		}
++		break;
 +	}
 +
 +	metadata.set(controls::AfMode, mode_);

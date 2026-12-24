@@ -1,0 +1,81 @@
+From: Alex Novak <neur-alx@agentmail.to>
+Subject: [PATCH] softisp: debayer_egl: add 14-bit unpacked Bayer support
+
+Support 14-bit unpacked Bayer formats in DebayerEGL and normalize
+pixel values in the bayer_unpacked fragment shader.
+
+Signed-off-by: Alex Novak <neur-alx@agentmail.to>
+---
+diff --git aa/src/libcamera/software_isp/debayer_egl.cpp b/b/src/libcamera/software_isp/debayer_egl.cpp
+index 33933b1..5022300 100644
+--- aa/src/libcamera/software_isp/debayer_egl.cpp
++++ b/b/src/libcamera/software_isp/debayer_egl.cpp
+@@ -61,7 +61,7 @@ int DebayerEGL::getInputConfig(PixelFormat inputFormat, DebayerInputConfig &conf
+ 						   formats::XBGR8888,
+ 						   formats::ABGR8888 };
+ 
+-	if ((bayerFormat.bitDepth == 8 || bayerFormat.bitDepth == 10) &&
++	if ((bayerFormat.bitDepth == 8 || bayerFormat.bitDepth == 10 || bayerFormat.bitDepth == 14) &&
+ 	    bayerFormat.packing == BayerFormat::Packing::None &&
+ 	    isStandardBayerOrder(bayerFormat.order)) {
+ 		config.bpp = (bayerFormat.bitDepth + 7) & ~7;
+@@ -175,24 +175,28 @@ int DebayerEGL::initBayerShaders(PixelFormat inputFormat, PixelFormat outputForm
+ 	case libcamera::formats::SBGGR8:
+ 	case libcamera::formats::SBGGR10_CSI2P:
+ 	case libcamera::formats::SBGGR12_CSI2P:
++	case libcamera::formats::SBGGR14:
+ 		firstRed_x_ = 1.0;
+ 		firstRed_y_ = 1.0;
+ 		break;
+ 	case libcamera::formats::SGBRG8:
+ 	case libcamera::formats::SGBRG10_CSI2P:
+ 	case libcamera::formats::SGBRG12_CSI2P:
++	case libcamera::formats::SGBRG14:
+ 		firstRed_x_ = 0.0;
+ 		firstRed_y_ = 1.0;
+ 		break;
+ 	case libcamera::formats::SGRBG8:
+ 	case libcamera::formats::SGRBG10_CSI2P:
+ 	case libcamera::formats::SGRBG12_CSI2P:
++	case libcamera::formats::SGRBG14:
+ 		firstRed_x_ = 1.0;
+ 		firstRed_y_ = 0.0;
+ 		break;
+ 	case libcamera::formats::SRGGB8:
+ 	case libcamera::formats::SRGGB10_CSI2P:
+ 	case libcamera::formats::SRGGB12_CSI2P:
++	case libcamera::formats::SRGGB14:
+ 		firstRed_x_ = 0.0;
+ 		firstRed_y_ = 0.0;
+ 		break;
+@@ -242,6 +246,16 @@ int DebayerEGL::initBayerShaders(PixelFormat inputFormat, PixelFormat outputForm
+ 			shaderStridePixels_ = width_;
+ 		}
+ 		break;
++	case libcamera::formats::SBGGR14:
++	case libcamera::formats::SGBRG14:
++	case libcamera::formats::SGRBG14:
++	case libcamera::formats::SRGGB14:
++		egl_.pushEnv(shaderEnv, "#define RAW14P");
++		fragmentShaderData = bayer_unpacked_frag;
++		vertexShaderData = bayer_unpacked_vert;
++		glFormat_ = GL_RG;
++		bytesPerPixel_ = 2;
++		break;
+ 	};
+ 
+ 	if (egl_.compileVertexShader(vertexShaderId_, vertexShaderData,
+diff --git aa/src/libcamera/shaders/bayer_unpacked.frag b/b/src/libcamera/shaders/bayer_unpacked.frag
+index be2f89d..4c095f7 100644
+--- aa/src/libcamera/shaders/bayer_unpacked.frag
++++ b/b/src/libcamera/shaders/bayer_unpacked.frag
+@@ -52,6 +52,9 @@ void main(void) {
+     #elif defined(RAW12P)
+     #define pixel(p) p.r / 16.0 + p.g * 16.0
+     #define fetch(x, y) pixel(texture2D(tex_y, vec2(x, y)))
++    #elif defined(RAW14P)
++    #define pixel(p) p.r / 64.0 + p.g * 4.0
++    #define fetch(x, y) pixel(texture2D(tex_y, vec2(x, y)))
+     #else
+     #define fetch(x, y) texture2D(tex_y, vec2(x, y)).r
+     #endif
