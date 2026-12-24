@@ -12,8 +12,11 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
+#include <linux/rfkill.h>
 #include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -89,10 +92,127 @@ static int read_mac_text(const char *path, uint8_t addr[6])
 	return 0;
 }
 
-static int open_user_channel(unsigned short dev)
+static void sleep_ms(long ms)
+{
+	struct timespec nap = {
+		.tv_sec = ms / 1000,
+		.tv_nsec = (ms % 1000) * 1000000L,
+	};
+	nanosleep(&nap, NULL);
+}
+
+struct hci_rfkill {
+	int found;
+	uint32_t idx;
+	int reblock;
+};
+
+static int find_hci_rfkill(unsigned short dev, struct hci_rfkill *rk,
+			   char *soft_path, size_t soft_sz)
+{
+	char dir_path[PATH_MAX];
+	char idx_path[PATH_MAX];
+	DIR *dir;
+	struct dirent *ent;
+
+	snprintf(dir_path, sizeof(dir_path), "/sys/class/bluetooth/hci%u", dev);
+	dir = opendir(dir_path);
+	if (!dir)
+		return -1;
+
+	while ((ent = readdir(dir)) != NULL) {
+		if (strncmp(ent->d_name, "rfkill", 6) == 0) {
+			int n = snprintf(soft_path, soft_sz, "%s/%s/soft",
+					 dir_path, ent->d_name);
+			int m = snprintf(idx_path, sizeof(idx_path), "%s/%s/index",
+					 dir_path, ent->d_name);
+			closedir(dir);
+			if (n <= 0 || (size_t)n >= soft_sz ||
+			    m <= 0 || (size_t)m >= sizeof(idx_path))
+				return -1;
+			FILE *fp = fopen(idx_path, "r");
+			unsigned int idx = 0;
+			if (!fp || fscanf(fp, "%u", &idx) != 1) {
+				if (fp)
+					fclose(fp);
+				return -1;
+			}
+			fclose(fp);
+			rk->found = 1;
+			rk->idx = (uint32_t)idx;
+			return 0;
+		}
+	}
+	closedir(dir);
+	return -1;
+}
+
+static int read_rfkill_soft(const char *path)
+{
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	char c = 0;
+
+	if (fd < 0)
+		return -1;
+	ssize_t n = read(fd, &c, 1);
+	close(fd);
+	if (n != 1 || (c != '0' && c != '1'))
+		return -1;
+	return c;
+}
+
+static int set_rfkill_soft(uint32_t idx, uint8_t soft)
+{
+	int fd = open("/dev/rfkill", O_WRONLY | O_CLOEXEC);
+	struct rfkill_event ev;
+
+	if (fd < 0) {
+		fprintf(stderr, "cappu-btaddr: cannot open /dev/rfkill: %s\n",
+			strerror(errno));
+		return -1;
+	}
+	memset(&ev, 0, sizeof(ev));
+	ev.idx = idx;
+	ev.type = RFKILL_TYPE_BLUETOOTH;
+	ev.op = RFKILL_OP_CHANGE;
+	ev.soft = soft;
+	ssize_t n = write(fd, &ev, sizeof(ev));
+	int e = errno;
+	close(fd);
+	if (n != (ssize_t)sizeof(ev)) {
+		fprintf(stderr, "cappu-btaddr: /dev/rfkill write failed: %s\n",
+			strerror(e));
+		return -1;
+	}
+	return 0;
+}
+
+static int try_unblock_rfkill(unsigned short dev, struct hci_rfkill *rk)
+{
+	char soft_path[PATH_MAX];
+
+	if (rk->reblock)
+		return 0;
+	if (find_hci_rfkill(dev, rk, soft_path, sizeof(soft_path)) != 0)
+		return 0;
+	if (read_rfkill_soft(soft_path) != '1')
+		return 0;
+	fprintf(stderr, "cappu-btaddr: temporarily unblocking rfkill%u for hci%u\n",
+		rk->idx, dev);
+	if (set_rfkill_soft(rk->idx, 0) != 0)
+		return -1;
+	rk->reblock = 1;
+	sleep_ms(150);
+	return 1;
+}
+
+static int open_user_channel(unsigned short dev, struct hci_rfkill *rk)
 {
 	int64_t deadline = now_ms() + OPEN_WAIT_MS;
 	int last_err = 0;
+
+	if (try_unblock_rfkill(dev, rk) < 0)
+		return -1;
 
 	for (;;) {
 		int fd = socket(AF_BLUETOOTH, SOCK_RAW | SOCK_CLOEXEC, BTPROTO_HCI);
@@ -110,6 +230,13 @@ static int open_user_channel(unsigned short dev)
 
 		int e = errno;
 		close(fd);
+		if (e == ERFKILL && !rk->reblock) {
+			int r = try_unblock_rfkill(dev, rk);
+			if (r > 0)
+				continue;
+			if (r < 0)
+				return -1;
+		}
 		if ((e != ENODEV && e != EBUSY) || now_ms() >= deadline) {
 			fprintf(stderr, "cappu-btaddr: hci%u user channel bind failed: %s (errno %d)\n",
 				dev, strerror(e), e);
@@ -120,8 +247,7 @@ static int open_user_channel(unsigned short dev)
 				dev, strerror(e));
 			last_err = e;
 		}
-		struct timespec nap = { .tv_sec = 0, .tv_nsec = 250 * 1000 * 1000 };
-		nanosleep(&nap, NULL);
+		sleep_ms(250);
 	}
 }
 
@@ -210,7 +336,8 @@ int main(int argc, char **argv)
 	const char *path = argc >= 2 ? argv[1] : "/run/cappu-bt-mac";
 	unsigned short dev = argc >= 3 ? (unsigned short)atoi(argv[2]) : 0;
 	uint8_t addr[6], wire[6];
-	int i, fd, st, m, rc = 1;
+	struct hci_rfkill rk = {0};
+	int i, fd = -1, st, m, rc = 1;
 
 	if (argc > 3) {
 		fprintf(stderr, "usage: cappu-btaddr [MAC_FILE] [HCI_INDEX]\n");
@@ -224,9 +351,9 @@ int main(int argc, char **argv)
 	for (i = 0; i < 6; i++)
 		wire[i] = addr[5 - i];
 
-	fd = open_user_channel(dev);
+	fd = open_user_channel(dev, &rk);
 	if (fd < 0)
-		return 1;
+		goto out;
 
 	m = address_matches(fd, wire);
 	if (m == 1) {
@@ -259,6 +386,14 @@ int main(int argc, char **argv)
 		fprintf(stderr, "cappu-btaddr: controller did not apply BD_ADDR\n");
 
 out:
-	close(fd);
+	if (fd >= 0)
+		close(fd);
+	if (rk.reblock) {
+		if (set_rfkill_soft(rk.idx, 1) == 0)
+			fprintf(stderr, "cappu-btaddr: restored rfkill%u soft-block for hci%u\n",
+				rk.idx, dev);
+		else
+			rc = 1;
+	}
 	return rc;
 }
