@@ -69,6 +69,7 @@ source="
 	flatpak-global-override
 	cappu-uclamp-ui
 	org.gnome.Showtime.desktop
+	90-xiaomi-cappu-wifi.conf
 "
 
 build() {
@@ -186,6 +187,9 @@ package() {
 	install -Dm644 "$srcdir/org.gnome.Showtime.desktop" \
 		"$pkgdir/usr/local/share/applications/org.gnome.Showtime.desktop"
 
+	install -Dm644 "$srcdir/90-xiaomi-cappu-wifi.conf" \
+		"$pkgdir/etc/NetworkManager/conf.d/90-xiaomi-cappu-wifi.conf"
+
 	mkdir -p "$pkgdir/etc/systemd/user/default.target.wants" \
 		"$pkgdir/etc/systemd/user/camera-pipewire.service.wants"
 	ln -s /usr/lib/systemd/user/camera-pipewire.service \
@@ -238,4 +242,5 @@ c6efdc40accb4454eab9ba94b023a7528ccf226eebc018457c1f821616e571c1682b55255deedf10
 8bc42549c80781ded6b9e95f8b16354e3bde5a75f4d9f2f903f236cd239290879e40c5df4cbdfceaed7f7386c26d100f90ca39f574a3828f65ac2505bf2ce678  flatpak-global-override
 51d5f435bd2b8a18415e0c5f3fcc5332076ee67ce861d37398d5d1914f46a8c0e1bce5ca3713b97851888d17dd05aa20461d8f5ad8885aca6939877406b9bd61  cappu-uclamp-ui
 8f5909d14187515cfab41a3a1a990414c7fcec8390bab7542f846025219a84c458a3d31a9b8cd5ffa6eae5f8e184bc544f44d7e22777482b4add115e301c3c45  org.gnome.Showtime.desktop
+a1ad4efb7d8ed47adb5a10978ed2a96f79619e4e3089f44388ec5df6af05015b9578db936bef0fc543e373130096761a61ce686787aa77ca1fc97729c68e9eb3  90-xiaomi-cappu-wifi.conf
 "
