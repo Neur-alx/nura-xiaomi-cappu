@@ -526,19 +526,6 @@ Signed-off-by: Alex Novak <neur-alx@agentmail.to>
 +      GstV4l2Mt21cDecBinCData *bdata;
 +      GType btype, bsubtype;
 +
-+      type = gst_v4l2_video_dec_get_type ();
-+      g_type_query (type, &type_query);
-+      memset (&type_info, 0, sizeof (type_info));
-+      type_info.class_size = type_query.class_size;
-+      type_info.instance_size = type_query.instance_size;
-+      type_info.class_init = gst_v4l2_video_dec_subclass_init;
-+      type_info.class_data = cdata;
-+      type_info.instance_init = gst_v4l2_video_dec_subinstance_init;
-+
-+      subtype = g_type_register_static (type, raw_type_name, &type_info, 0);
-+      if (!gst_element_register (plugin, raw_type_name, GST_RANK_NONE, subtype))
-+        GST_WARNING ("Failed to register plugin '%s'", raw_type_name);
-+
 +      bdata = g_new0 (GstV4l2Mt21cDecBinCData, 1);
 +      bdata->raw_dec_name = raw_type_name;
 +      bdata->longname = cdata->longname;
@@ -547,7 +534,20 @@ Signed-off-by: Alex Novak <neur-alx@agentmail.to>
 +      bdata->src_caps = gst_caps_ref (conv_src_caps);
 +      GST_MINI_OBJECT_FLAG_SET (bdata->src_caps,
 +          GST_MINI_OBJECT_FLAG_MAY_BE_LEAKED);
-+
++ 
++      type = gst_v4l2_video_dec_get_type ();
++      g_type_query (type, &type_query);
++      memset (&type_info, 0, sizeof (type_info));
++      type_info.class_size = type_query.class_size;
++      type_info.instance_size = type_query.instance_size;
++      type_info.class_init = gst_v4l2_video_dec_subclass_init;
++      type_info.class_data = cdata;
++      type_info.instance_init = gst_v4l2_video_dec_subinstance_init;
++ 
++      subtype = g_type_register_static (type, raw_type_name, &type_info, 0);
++      if (!gst_element_register (plugin, raw_type_name, GST_RANK_NONE, subtype))
++        GST_WARNING ("Failed to register plugin '%s'", raw_type_name);
++ 
 +      btype = gst_v4l2_mt21c_dec_bin_get_type ();
 +      g_type_query (btype, &type_query);
 +      memset (&type_info, 0, sizeof (type_info));
