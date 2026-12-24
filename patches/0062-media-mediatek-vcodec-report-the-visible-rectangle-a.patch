@@ -1,0 +1,45 @@
+From b6d9384aa1e8ce665ebda151e24b227901ca24f8 Mon Sep 17 00:00:00 2001
+From: Todd Chamberlain <todd.r.chamberlain@gmail.com>
+Date: Wed, 23 Dec 2026 13:39:53 -0600
+Subject: [PATCH 62/63] media: mediatek: vcodec: report the visible rectangle
+ as the default compose rectangle
+
+The stateful decoder interface says V4L2_SEL_TGT_COMPOSE_DEFAULT is equal to V4L2_SEL_TGT_CROP. Return the crop information for COMPOSE_DEFAULT too, as COMPOSE already does, so H.264 1080p is not announced as 1088.
+---
+ .../mediatek/vcodec/decoder/mtk_vcodec_dec.c       | 14 +-------------
+ 1 file changed, 1 insertion(+), 13 deletions(-)
+
+diff --git a/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec.c b/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec.c
+index c59e265bc..bd0105d34 100644
+--- a/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec.c
++++ b/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec.c
+@@ -434,25 +434,13 @@ static int vidioc_vdec_g_selection(struct file *file, void *priv,
+ 	q_data = &ctx->q_data[MTK_Q_DATA_DST];
+ 
+ 	switch (s->target) {
+-	case V4L2_SEL_TGT_COMPOSE_DEFAULT:
+-		/*
+-		 * The visible rectangle (dev-decoder.rst), which for H.264 is
+-		 * the stream's cropping rectangle and not the picture size the
+-		 * firmware reports, which is a whole number of macroblocks.
+-		 */
+-		if (!vdec_if_get_param(ctx, GET_PARAM_CROP_INFO, &s->r))
+-			break;
+-		s->r.left = 0;
+-		s->r.top = 0;
+-		s->r.width = ctx->picinfo.pic_w;
+-		s->r.height = ctx->picinfo.pic_h;
+-		break;
+ 	case V4L2_SEL_TGT_COMPOSE_BOUNDS:
+ 		s->r.left = 0;
+ 		s->r.top = 0;
+ 		s->r.width = ctx->picinfo.buf_w;
+ 		s->r.height = ctx->picinfo.buf_h;
+ 		break;
++	case V4L2_SEL_TGT_COMPOSE_DEFAULT:
+ 	case V4L2_SEL_TGT_COMPOSE:
+ 		if (vdec_if_get_param(ctx, GET_PARAM_CROP_INFO, &(s->r))) {
+ 			/* set to default value if header info not ready yet*/
+-- 
+2.56.1
+
