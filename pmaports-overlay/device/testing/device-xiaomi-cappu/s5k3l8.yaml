@@ -34,4 +34,12 @@ algorithms:
           # to prevent 100 Hz beating and AGC pumping under indoor LED lighting.
           exposureTime: [ 10000, 10000, 20000, 30000, 41509 ]
           gain:         [     1,     4,     4,     8,    16 ]
+  - Af:
+      # Contrast AF tuning for the DW9714 VCM (focus_absolute 0..1023,
+      # power-on / default position 400).
+      startPosition: 400
+      stepCoarse: 70
+      stepFine: 15
+      settleFrames: 2
+      sceneChangePercent: 20
 ...

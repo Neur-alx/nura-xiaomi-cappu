@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: CC0-1.0
+%YAML 1.1
+---
+version: 1
+algorithms:
+  - BlackLevel:
+      blackLevel: 4096
+  - Awb:
+  - Ccm:
+      # Mild, neutral correction optimised for natural skin tones without a
+      # warm/yellow indoor cast (blended towards identity).
+      ccms:
+        - ct: 2920
+          ccm: [ 1.30, -0.10, -0.20,
+                -0.30,  1.60, -0.30,
+                -0.05, -0.35,  1.40 ]
+        - ct: 3630
+          ccm: [ 1.35, -0.15, -0.20,
+                -0.25,  1.55, -0.30,
+                -0.05, -0.30,  1.35 ]
+        - ct: 4550
+          ccm: [ 1.35, -0.15, -0.20,
+                -0.22,  1.55, -0.33,
+                -0.05, -0.28,  1.30 ]
+        - ct: 5580
+          ccm: [ 1.40, -0.18, -0.22,
+                -0.20,  1.50, -0.30,
+                -0.05, -0.25,  1.25 ]
+  - Adjust:
+  - Agc:
+      exposureModes:
+        ExposureNormal:
+          # Anchor at 10 ms / 20 ms / 30 ms / 33.3 ms (50/100 Hz LED
+          # flicker-free multiples, 33.3 ms = 30 fps max frame duration)
+          # to prevent 100 Hz beating and AGC pumping under indoor LED.
+          exposureTime: [ 10000, 10000, 20000, 30000, 33333 ]
+          gain:         [     1,     4,     4,     8,    16 ]

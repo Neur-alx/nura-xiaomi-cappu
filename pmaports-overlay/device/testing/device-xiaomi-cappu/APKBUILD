@@ -64,6 +64,7 @@ source="
 	camera-pipewire.service
 	camera-wireplumber.service
 	s5k3l8.yaml
+	s5k5e8.yaml
 	sshd.pam
 	flatpak-global-override
 	cappu-uclamp-ui
@@ -170,6 +171,9 @@ package() {
 	install -Dm644 "$srcdir/s5k3l8.yaml" \
 		"$pkgdir/usr/share/libcamera/ipa/softisp/s5k3l8.yaml"
 
+	install -Dm644 "$srcdir/s5k5e8.yaml" \
+		"$pkgdir/usr/share/libcamera/ipa/softisp/s5k5e8.yaml"
+
 	install -Dm644 "$srcdir/sshd.pam" \
 		"$pkgdir/etc/pam.d/sshd"
 
@@ -228,7 +232,8 @@ df321599f6f3ece43c3b5bc2d0c72cda9462e7e485f8830513416b82dbc2fba606509dbe19cc42c2
 82e493cd5ca3f4815f505b89c1b56cdd09eb91c9c388cc63b3b64da45876160145252d2e3c932980c977d2be7690427334150db3068e85e5343dbd487ebe161d  90-camera-only.conf
 a067e59144bfe5fb33f58ceacb4ddabbc6cc75003a6ec33375ebd4c7f2a12cd4e83a162b2124c213236939f6ec637a5f07adb1b9d37516472eff6bc0b15e8dae  camera-pipewire.service
 69caf2c55e1a4794ebadac18e3ba803c7a30f143b43002ed15674361e13179c1b1851a92a3c893bebf8972b60a75e17038435d1819ea049a18d1c546741ce01b  camera-wireplumber.service
-7279c72c81679b8ec239d8ead9b1a24933e524cc5944ed343afc7182c2ce72ba08fc140b52d00842bd05297ffe6c284aef96ace6b70562df76bf6579c4498f67  s5k3l8.yaml
+c8d1090c8937c20a137162ea402b882362e29dab8ff607773523e9a7089cd6b0ef65822e05975176a177f814a00114b1cc066688bfce14dd74a480ebedbad221  s5k3l8.yaml
+2e743394f7320b299fa2802f39eb7bb02de485bbcd47c20dd4cea0a20665ce0b1b1fc66ba4e5c42bc48d0c9f1b2b957f4986f0e4006cc85afa7c6b650b225260  s5k5e8.yaml
 95ee1f08f7ce9433d475cc94e0ece818cf0c7d7f90cb2aab37f970b2883d01cae814eb7625c2ecaac657aca73f7fead838b9e0afefb235301e5ab436d955faf7  sshd.pam
 8bc42549c80781ded6b9e95f8b16354e3bde5a75f4d9f2f903f236cd239290879e40c5df4cbdfceaed7f7386c26d100f90ca39f574a3828f65ac2505bf2ce678  flatpak-global-override
 51d5f435bd2b8a18415e0c5f3fcc5332076ee67ce861d37398d5d1914f46a8c0e1bce5ca3713b97851888d17dd05aa20461d8f5ad8885aca6939877406b9bd61  cappu-uclamp-ui
