@@ -1,0 +1,13 @@
+[Unit]
+Description=Extract factory Wi-Fi and Bluetooth MACs from MTK nvdata (read-only)
+DefaultDependencies=no
+After=local-fs.target
+Before=NetworkManager.service bluetooth.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/cappu-factory-mac
+
+[Install]
+WantedBy=multi-user.target

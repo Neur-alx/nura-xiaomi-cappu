@@ -1,0 +1,70 @@
+#!/bin/sh
+set -eu
+
+MNT="/run/cappu-nvdata-ro"
+NM_CONF="/run/NetworkManager/conf.d/95-cappu-wifi-mac.conf"
+BT_MAC_FILE="/run/cappu-bt-mac"
+
+cleanup() {
+	if mountpoint -q "$MNT" 2>/dev/null; then
+		umount "$MNT" 2>/dev/null || true
+	fi
+	if [ -d "$MNT" ]; then
+		rmdir "$MNT" 2>/dev/null || true
+	fi
+}
+trap cleanup EXIT INT TERM
+
+uevent="$(grep -l '^PARTNAME=nvdata$' /sys/class/block/mmcblk0p*/uevent 2>/dev/null | head -n 1 || true)"
+if [ -z "$uevent" ]; then
+	exit 0
+fi
+
+part_name="$(basename "$(dirname "$uevent")")"
+dev="/dev/$part_name"
+if [ ! -b "$dev" ]; then
+	exit 0
+fi
+
+mkdir -p "$MNT"
+if ! mount -t ext4 -o ro,noload "$dev" "$MNT" 2>/dev/null; then
+	exit 0
+fi
+
+extract_mac() {
+	file="$1"
+	offset="$2"
+	[ -r "$file" ] || return 1
+	hex="$(od -An -tx1 -j "$offset" -N 6 "$file" 2>/dev/null | tr -s ' \t\n' ' ' | sed 's/^ //; s/ $//')"
+	set -- $hex
+	[ "$#" -eq 6 ] || return 1
+	mac="$1:$2:$3:$4:$5:$6"
+	case "$mac" in
+		00:00:00:00:00:00|ff:ff:ff:ff:ff:ff)
+			return 1
+			;;
+	esac
+	b0="$((0x$1))"
+	if [ "$((b0 & 1))" -ne 0 ]; then
+		return 1
+	fi
+	printf '%s\n' "$mac"
+}
+
+if wifi_mac="$(extract_mac "$MNT/APCFG/APRDEB/WIFI" 4)"; then
+	mkdir -p "$(dirname "$NM_CONF")"
+	tmp_nm="${NM_CONF}.tmp.$$"
+	printf '[connection]\nwifi.cloned-mac-address = %s\n' "$wifi_mac" > "$tmp_nm"
+	chmod 0644 "$tmp_nm"
+	mv -f "$tmp_nm" "$NM_CONF"
+fi
+
+if bt_mac="$(extract_mac "$MNT/APCFG/APRDEB/BT_Addr" 0)"; then
+	tmp_bt="${BT_MAC_FILE}.tmp.$$"
+	umask 077
+	printf '%s\n' "$bt_mac" > "$tmp_bt"
+	chmod 0600 "$tmp_bt"
+	mv -f "$tmp_bt" "$BT_MAC_FILE"
+fi
+
+exit 0
