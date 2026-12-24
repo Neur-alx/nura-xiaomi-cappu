@@ -1,0 +1,49 @@
+From bf7d3f44978ef2a36e14c7ae39112a997a0d6e3a Mon Sep 17 00:00:00 2001
+From: Todd Chamberlain <todd.r.chamberlain@gmail.com>
+Date: Tue, 22 Dec 2026 14:35:34 -0600
+Subject: [PATCH 61/61] drm/mediatek: lower the minimum framebuffer size to 1x1
+ on the MT8173
+
+mtk_drm_kms_init() starts from a 64x64 minimum framebuffer size. Only
+the MT8188 and MT8195 data lower it (vdosys0 to 1x1, vdosys1 to 2x1);
+the MT8173 data keep the default, so ADDFB2 refuses every buffer less
+than 64 pixels wide or high with -EINVAL, and such a buffer can never
+be shown on an OVL layer.
+
+The OVL does not need that limit: the driver already programs OVL
+windows smaller than 64 pixels whenever a plane is clipped at the
+edge of the screen. The 64x64 default dates from the first version of
+the driver, with no reason given, and the vendor 3.18 kernel for this
+SoC only requires a non-zero size within the maximum.
+
+On Android the status bar (1536x56 on a 1536x2048 panel) and the
+caption handle over full-screen apps (200x56) are such buffers.
+drm_hwcomposer composes one contiguous range of layers on the GPU, so
+a status bar that has to be GPU-composed, together with a scaled
+wallpaper below it, takes every layer in between with it: every frame
+of the app drawer and the recents animation is then composed on the
+GPU.
+
+Use a 1x1 minimum on the MT8173. Tested on a Xiaomi Mi Pad 3 (MT8176)
+with LineageOS 24 and drm_hwcomposer: ADDFB2 accepts the status bar
+and caption buffers, and the status bar is placed on an OVL layer.
+---
+ drivers/gpu/drm/mediatek/mtk_drm_drv.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/drivers/gpu/drm/mediatek/mtk_drm_drv.c b/drivers/gpu/drm/mediatek/mtk_drm_drv.c
+index 2eb6fec3c..f25cdcd07 100644
+--- a/drivers/gpu/drm/mediatek/mtk_drm_drv.c
++++ b/drivers/gpu/drm/mediatek/mtk_drm_drv.c
+@@ -271,6 +271,8 @@ static const struct mtk_mmsys_driver_data mt8173_mmsys_driver_data = {
+ 	.ext_path = mt8173_mtk_ddp_ext,
+ 	.ext_len = ARRAY_SIZE(mt8173_mtk_ddp_ext),
+ 	.mmsys_dev_num = 1,
++	.min_width = 1,
++	.min_height = 1,
+ };
+ 
+ static const struct mtk_mmsys_driver_data mt8183_mmsys_driver_data = {
+-- 
+2.56.1
+

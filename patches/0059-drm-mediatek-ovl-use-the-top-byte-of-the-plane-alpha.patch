@@ -1,0 +1,33 @@
+From 2943a6f916a08802a9372f853839fd3d3c5835db Mon Sep 17 00:00:00 2001
+From: Todd Chamberlain <todd.r.chamberlain@gmail.com>
+Date: Tue, 22 Dec 2026 13:21:37 -0600
+Subject: [PATCH 59/61] drm/mediatek: ovl: use the top byte of the plane alpha
+
+The plane's alpha property is 16 bits wide (DRM_BLEND_ALPHA_OPAQUE is
+0xffff), but mtk_ovl_layer_config() writes its low byte into the
+8-bit constant alpha of OVL_CON. Fully opaque comes out right by
+accident; anything else does not: Android's composer sets the
+property to lround(a * 65535), so a layer fading at 50% (0x8000) gets
+a constant alpha of 0 and disappears, and other values flicker between
+unrelated levels. Shift the value down to its top byte, as other
+drivers with an 8-bit hardware alpha do.
+---
+ drivers/gpu/drm/mediatek/mtk_disp_ovl.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/mediatek/mtk_disp_ovl.c b/drivers/gpu/drm/mediatek/mtk_disp_ovl.c
+index 75f733bb0..d0f6650e3 100644
+--- a/drivers/gpu/drm/mediatek/mtk_disp_ovl.c
++++ b/drivers/gpu/drm/mediatek/mtk_disp_ovl.c
+@@ -512,7 +512,7 @@ void mtk_ovl_layer_config(struct device *dev, unsigned int idx,
+ 
+ 	con = mtk_ovl_fmt_convert(ovl, state);
+ 	if (state->base.fb) {
+-		con |= state->base.alpha & OVL_CON_ALPHA;
++		con |= (state->base.alpha >> 8) & OVL_CON_ALPHA;
+ 
+ 		/*
+ 		 * For SoCs supporting premultiplied blending, always enable alpha blending.
+-- 
+2.56.1
+
