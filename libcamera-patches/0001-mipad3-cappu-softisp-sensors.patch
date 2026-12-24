@@ -37,9 +37,9 @@ diff --git a/src/ipa/libipa/camera_sensor_helper.cpp b/src/ipa/libipa/camera_sen
 index c5c8a447..7f7646da 100644
 --- a/src/ipa/libipa/camera_sensor_helper.cpp
 +++ b/src/ipa/libipa/camera_sensor_helper.cpp
-@@ -958,6 +958,30 @@ public:
+@@ -887,6 +887,30 @@ public:
  };
- REGISTER_CAMERA_SENSOR_HELPER(CameraSensorHelperOv13858, "ov13858")
+ REGISTER_CAMERA_SENSOR_HELPER("ov13858", CameraSensorHelperOv13858)
  
 +class CameraSensorHelperS5k3l8 : public CameraSensorHelper
 +{
