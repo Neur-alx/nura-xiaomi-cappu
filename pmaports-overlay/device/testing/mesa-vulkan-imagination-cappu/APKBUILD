@@ -64,6 +64,9 @@ source="
 	cappu-0021-pco-shrink-vecs-with-collated-sources.patch
 	cappu-0022-pco-pvr-check-alpha-to-one-only-where-the-pipeline-c.patch
 	cappu-0023-zink-no-dynamic-color-write-enable-on-the-PowerVR-dr.patch
+	cappu-0025-pvr-fix-creating-a-2d-view-on-3d-image.patch
+	cappu-0026-pvr-lay-out-the-pbe-words-of-each-transfer-render-target.patch
+	cappu-0027-pvr-submit-every-pass-of-a-multi-pass-transfer.patch
 "
 builddir="$srcdir/mesa-$pkgver"
 
@@ -125,4 +128,7 @@ b779f47603e7b2e858336954377d9805995619e08421725baf6da1f58415dc86564e120772f73a20
 84a1400bcc55b723d0e8b943707c67f4114ad3a6d3ebb458b4d285db104ca9316df0cda9843c5e26fd0cb9586da2bbbcc937863555cdecb7ad6b649ae8adc857  cappu-0021-pco-shrink-vecs-with-collated-sources.patch
 7c237c998982b870d09e1f50e2a84d79fc5cb162935ece1cc206690c03ec10886958ce06c18844e9ab404768de9a5a0e0aa93de226784651566b9249e116f005  cappu-0022-pco-pvr-check-alpha-to-one-only-where-the-pipeline-c.patch
 4811f60d38c695d1d7063df7c798252d6918cadbbafa738af65d882367a025783fa84a84dfaecb7a92831a06e31c695ab4a3501074acae6cc4a679dcf85c58af  cappu-0023-zink-no-dynamic-color-write-enable-on-the-PowerVR-dr.patch
+2dca55af9f5edd6c8162019c92d7277bfc14052fcdfa542966f9baa4a2dce4bab956926a9dbc0486b3f376f7f75f5e74161c84b83f210e6961787d7b33402556  cappu-0025-pvr-fix-creating-a-2d-view-on-3d-image.patch
+400ccdc031679fcc03c221aa7cc93e378b9156032b584b00989de11650793860015ef083281d018ae2184ee61dae64f6bb4fd183317da9a53ccb4be02dee2808  cappu-0026-pvr-lay-out-the-pbe-words-of-each-transfer-render-target.patch
+e3fa5a8c5a9984ed38f593d45e333382b5fc44812cc02d2327cfc2a3dc7f3f8e47f921bc89df60fdaac172ad9d1c85d45e89e2c0aeebdd140a62fff6074161e6  cappu-0027-pvr-submit-every-pass-of-a-multi-pass-transfer.patch
 "
