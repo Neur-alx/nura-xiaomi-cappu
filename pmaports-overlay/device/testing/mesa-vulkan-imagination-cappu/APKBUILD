@@ -57,6 +57,13 @@ source="
 	cappu-0014-pco-pvr-leave-the-sample-check-out-for-a-static-sing.patch
 	cappu-0015-pco-add-a-pass-that-has-uniform-buffer-ranges-preloa.patch
 	cappu-0016-pvr-preload-uniform-buffer-ranges-into-shared-regist.patch
+	cappu-0017-pvr-chain-a-submission-to-the-previous-one-by-defaul.patch
+	cappu-0018-pvr-keep-load-op-shaders-and-share-them-between-rend.patch
+	cappu-0019-pvr-pco-gate-2D-view-of-3D-tex-op-behind-sampler2DVi.patch
+	cappu-0020-pco-skip-collated-vecs-in-pco_opt_comp_only_vecs.patch
+	cappu-0021-pco-shrink-vecs-with-collated-sources.patch
+	cappu-0022-pco-pvr-check-alpha-to-one-only-where-the-pipeline-c.patch
+	cappu-0023-zink-no-dynamic-color-write-enable-on-the-PowerVR-dr.patch
 "
 builddir="$srcdir/mesa-$pkgver"
 
@@ -111,4 +118,11 @@ de13c809b485110cfedce718e0040962784acf2a6ada14cf9581dab516f4e36c7eb42156aa26bad7
 0595c038216e62a165f56f19549d333d2974ca62f119121e78b3c51fb4b35fc057916da47f6a4106b70ed93cf0ab18b81a60dd4326a971523a84e77593ecf9c4  cappu-0014-pco-pvr-leave-the-sample-check-out-for-a-static-sing.patch
 801b7f072a3dd7b5334a43cadad6b2e3c0e8acb5ad381a69f90cacb1390faea4865aaf2d5550e5b598fe9c3f6a377909aebf1c486cf82af321bd28eadb01a794  cappu-0015-pco-add-a-pass-that-has-uniform-buffer-ranges-preloa.patch
 b779f47603e7b2e858336954377d9805995619e08421725baf6da1f58415dc86564e120772f73a20c4b03858470952e591117e64a22cf25a92122a2a713826e4  cappu-0016-pvr-preload-uniform-buffer-ranges-into-shared-regist.patch
+01f33f394dc5ac429f8d198eabf0f5be5cb4a1df2cc61117c7bb013eb62a85c97dc572e62caa45a93b92afb038af69db7ad114e83eeb3d0469b4db2cbd5d8b36  cappu-0017-pvr-chain-a-submission-to-the-previous-one-by-defaul.patch
+62712de0093635aeaf950adb6578c87d59bb4a72faed4c2da585ffcb756d3819d6c5609aeffb04568aeb2191a969d8bc45c92f3b6b78a2000b2faf5ad765d149  cappu-0018-pvr-keep-load-op-shaders-and-share-them-between-rend.patch
+3851746e750fdb0aeba43b60cb71f63f97e23d57737466435d6760e51a9533a94191c983967553d80a33e9fb4e3e46e93f495faa764f715cefc836d2d44a21d9  cappu-0019-pvr-pco-gate-2D-view-of-3D-tex-op-behind-sampler2DVi.patch
+5f6d3a1e55183b2971982b7a12e090092964e570a35ce14e061a7c8059462ef21eca3bfb24a6207bc18c76b35dad8fc64ed24911ec9c3902e0d746ec38b5e670  cappu-0020-pco-skip-collated-vecs-in-pco_opt_comp_only_vecs.patch
+84a1400bcc55b723d0e8b943707c67f4114ad3a6d3ebb458b4d285db104ca9316df0cda9843c5e26fd0cb9586da2bbbcc937863555cdecb7ad6b649ae8adc857  cappu-0021-pco-shrink-vecs-with-collated-sources.patch
+7c237c998982b870d09e1f50e2a84d79fc5cb162935ece1cc206690c03ec10886958ce06c18844e9ab404768de9a5a0e0aa93de226784651566b9249e116f005  cappu-0022-pco-pvr-check-alpha-to-one-only-where-the-pipeline-c.patch
+4811f60d38c695d1d7063df7c798252d6918cadbbafa738af65d882367a025783fa84a84dfaecb7a92831a06e31c695ab4a3501074acae6cc4a679dcf85c58af  cappu-0023-zink-no-dynamic-color-write-enable-on-the-PowerVR-dr.patch
 "
