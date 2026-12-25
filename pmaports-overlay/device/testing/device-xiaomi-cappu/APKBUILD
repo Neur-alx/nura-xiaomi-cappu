@@ -75,6 +75,7 @@ source="
 	cappu-factory-mac.service
 	bluetooth-10-cappu-btaddr.conf
 	90-xiaomi-cappu-brcmfmac.conf
+	90-xiaomi-cappu-lid.conf
 "
 
 build() {
@@ -214,12 +215,17 @@ package() {
 	install -Dm644 "$srcdir/90-xiaomi-cappu-brcmfmac.conf" \
 		"$pkgdir/etc/modprobe.d/90-xiaomi-cappu-brcmfmac.conf"
 
+	install -Dm644 "$srcdir/90-xiaomi-cappu-lid.conf" \
+		"$pkgdir/etc/systemd/logind.conf.d/90-xiaomi-cappu-lid.conf"
+
 	mkdir -p "$pkgdir/etc/systemd/user/default.target.wants" \
 		"$pkgdir/etc/systemd/user/camera-pipewire.service.wants"
 	ln -s /usr/lib/systemd/user/camera-pipewire.service \
 		"$pkgdir/etc/systemd/user/default.target.wants/camera-pipewire.service"
 	ln -s /usr/lib/systemd/user/camera-wireplumber.service \
 		"$pkgdir/etc/systemd/user/camera-pipewire.service.wants/camera-wireplumber.service"
+	ln -s /usr/lib/systemd/user/obex.service \
+		"$pkgdir/etc/systemd/user/default.target.wants/obex.service"
 
 	# Mask stock PipeWire/WirePlumber user units (audio runs on PulseAudio + UCM2;
 	# cameras run via dedicated camera-pipewire/camera-wireplumber units above)
@@ -272,4 +278,5 @@ a1ad4efb7d8ed47adb5a10978ed2a96f79619e4e3089f44388ec5df6af05015b9578db936bef0fc5
 8d183e91d4a6ca107aef603855c7aa5353602ecef89c339d149d6d0b8c9f9f078a8faee365a9fa7eadaad9f08e910a0e2fac9a09260a9c2609d06478f33864ac  cappu-factory-mac.service
 9bb6551c4d56235dd3002d4a138a54b7f2ca5ef9fdd237776d4c612ad471f772893286e5d13df82b0746aab8931d4968dcd7a33730affcb0199cffd1aad24e60  bluetooth-10-cappu-btaddr.conf
 36ca516adaf669e0f4751c6c9107948a44a9752618d110cd008307bf3d5591c3cefb2c9b25046fe8d43e764e043c7aa7e158bfd8524bf6ccf03b5e623e9470f2  90-xiaomi-cappu-brcmfmac.conf
+8bde917cf2bc91d85394028ec383522f37895a8bb54d5653db9eaa668d1307a3e7d0e49eba68485ceb0a5e3964dadd290018c5e3e7f322a7f4dcc672bd4a1fb4  90-xiaomi-cappu-lid.conf
 "

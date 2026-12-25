@@ -1,6 +1,6 @@
 # Nura Linux `v1.0-beta4` — Xiaomi Mi Pad 3 (`cappu`)
 
-Clean, data-free TWRP-flashable ROM release for the **Xiaomi Mi Pad 3 (`cappu`, MediaTek MT8176, PowerVR GX6250)** based on mainline Linux `v7.4-rc7` (`#56`) and Mesa `26.3.2` (`.54`).
+Clean, data-free TWRP-flashable ROM release for the **Xiaomi Mi Pad 3 (`cappu`, MediaTek MT8176, PowerVR GX6250)** based on mainline Linux `v7.4-rc7` (`#57`) and Mesa `26.3.2` (`.54`).
 
 > **Recommended recovery:** dual-mode [`twrp-3.7.0_11-0-cappu-r5`](https://github.com/Neur-alx/android_twrp_xiaomi_cappu/releases/tag/twrp-3.7.0_11-0-cappu-r5) (minimum `r4` for `zstd` + `sgdisk`).
 > **Install via** `adb sideload`, USB-OTG, or `/tmp` (`adb push <zip> /tmp/`). **Do NOT install from Internal Storage** (`/linux_root` / `/sdcard`).
@@ -10,17 +10,18 @@ Clean, data-free TWRP-flashable ROM release for the **Xiaomi Mi Pad 3 (`cappu`, 
 
 ## Highlights & Changes since `v1.0-beta3`
 
-### Kernel `#54`–`#56` (`v7.4-rc7`, `4d3da48a5`)
+### Kernel `#54`–`#57` (`v7.4-rc7`, `85f058172`)
 - **Storage writeback throttling (`#54`):** enabled `CONFIG_BLK_WBT=y` and `CONFIG_BLK_WBT_MQ=y` (`wbt_lat_usec=2000` on `mmcblk0`).
 - **`drm/mediatek` fixes (`#54`, `patches/0059`–`0061`):** top-byte plane alpha, premultiplied blending on MT8173/MT8176, and lowered minimum framebuffer size (`min_width = 1`).
 - **`vcodec` & `powervr` fixes (`#55`, `patches/0062`–`0063`):** report visible rectangle as default compose rect in `mtk-vcodec-dec` and take CCCB fence reference under lock in `drm/imagination`.
 - **`brcmfmac` cold-ARP fix (`#56`, `patches/0064`):** added `arpoe` module parameter (default `1`) and shipped `/etc/modprobe.d/90-xiaomi-cappu-brcmfmac.conf` (`options brcmfmac arpoe=0`). Verified after 25 s idle (`STALE`): `ping -c 4` **4/4, 0% packet loss** (`7.697/19.433/52.117 ms`).
-- **Kernel image size:** uncompressed `Image` `21,895,176` B (`20.88 MiB < 28 MiB` LK limit).
+- **Bluetooth LE & Lid switch (`#57`, `patches/0065`):** enabled `CONFIG_BT_LE=y`, added `debounce-interval = <150>;` (150 ms) to `SW_LID` (`switch-lid`) in the Device Tree, shipped `/etc/systemd/logind.conf.d/90-xiaomi-cappu-lid.conf` (`HandleLidSwitch=suspend`, `HandleLidSwitchExternalPower=suspend`), and enabled `obex.service` for Bluetooth file transfers.
+- **Kernel image size:** uncompressed `Image` `21,897,224` B (`20.88 MiB < 28 MiB` LK limit).
 
 ### Wi-Fi & Bluetooth Factory MACs
 - **`90-xiaomi-cappu-wifi.conf`:** disables Wi-Fi powersave (`wifi.powersave = 2`) and MAC randomization (`cloned-mac-address = permanent`, `scan-rand-mac-address = no`) in `/usr/lib/NetworkManager/conf.d/`.
 - **`cappu-factory-mac` & `cappu-factory-mac.service`:** reads factory Wi-Fi and Bluetooth MAC addresses read-only (`ro,noload`, immediately unmounted) from `nvdata`.
-- **`cappu-btaddr` (`/dev/rfkill`-safe):** programs the factory Bluetooth address via Broadcom `0xFC01` using `/dev/rfkill` (`RFKILL_OP_CHANGE`) to work cleanly with `ProtectKernelTunables=true` in `bluetooth.service`.
+- **`cappu-btaddr` (`/dev/rfkill`-safe) & `obex.service`:** programs the factory Bluetooth address via Broadcom `0xFC01` using `/dev/rfkill` (`RFKILL_OP_CHANGE`) to work cleanly with `ProtectKernelTunables=true` in `bluetooth.service`, with `obex.service` enabled by default for OBEX Object Push (`00001105`) file transfers.
 
 ### GPU & Compositor (`Mesa 26.3.2` `.54` + `phoc-opaque`)
 - **Mesa PowerVR GX6250 `.54`:** synced `cappu-26.3` patches `0001`–`0027` (excluding Android-only `0003` and `0024`), LLVM-free `19 MB` `libgallium-26.3.2.so`, default `WLR_RENDERER=gles2`.

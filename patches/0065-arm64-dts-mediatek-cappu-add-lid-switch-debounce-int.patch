@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alex Novak <neur-alx@agentmail.to>
+Date: Fri, 25 Dec 2026 22:49:19 +0100
+Subject: [PATCH] arm64: dts: mediatek: cappu: add lid switch debounce interval
+
+---
+ arch/arm64/boot/dts/mediatek/mt8176-xiaomi-cappu.dts | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt8176-xiaomi-cappu.dts b/arch/arm64/boot/dts/mediatek/mt8176-xiaomi-cappu.dts
+index 6626f54c1..fc8b1fb52 100644
+--- a/arch/arm64/boot/dts/mediatek/mt8176-xiaomi-cappu.dts
++++ b/arch/arm64/boot/dts/mediatek/mt8176-xiaomi-cappu.dts
+@@ -140,6 +140,7 @@ switch-lid {
+ 			gpios = <&pio 116 GPIO_ACTIVE_LOW>;
+ 			linux,input-type = <EV_SW>;
+ 			linux,code = <SW_LID>;
++			debounce-interval = <150>;
+ 			wakeup-source;
+ 		};
+ 	};
+-- 
+2.56.1
+
