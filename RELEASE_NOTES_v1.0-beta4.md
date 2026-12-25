@@ -1,0 +1,55 @@
+# Nura Linux `v1.0-beta4` — Xiaomi Mi Pad 3 (`cappu`)
+
+Clean, data-free TWRP-flashable ROM release for the **Xiaomi Mi Pad 3 (`cappu`, MediaTek MT8176, PowerVR GX6250)** based on mainline Linux `v7.4-rc7` (`#56`) and Mesa `26.3.2` (`.54`).
+
+> **Recommended recovery:** dual-mode [`twrp-3.7.0_11-0-cappu-r5`](https://github.com/Neur-alx/android_twrp_xiaomi_cappu/releases/tag/twrp-3.7.0_11-0-cappu-r5) (minimum `r4` for `zstd` + `sgdisk`).
+> **Install via** `adb sideload`, USB-OTG, or `/tmp` (`adb push <zip> /tmp/`). **Do NOT install from Internal Storage** (`/linux_root` / `/sdcard`).
+> **Default user:** `user` / PIN `123456` (change immediately with `passwd`).
+
+---
+
+## Highlights & Changes since `v1.0-beta3`
+
+### Kernel `#54`–`#56` (`v7.4-rc7`, `4d3da48a5`)
+- **Storage writeback throttling (`#54`):** enabled `CONFIG_BLK_WBT=y` and `CONFIG_BLK_WBT_MQ=y` (`wbt_lat_usec=2000` on `mmcblk0`).
+- **`drm/mediatek` fixes (`#54`, `patches/0059`–`0061`):** top-byte plane alpha, premultiplied blending on MT8173/MT8176, and lowered minimum framebuffer size (`min_width = 1`).
+- **`vcodec` & `powervr` fixes (`#55`, `patches/0062`–`0063`):** report visible rectangle as default compose rect in `mtk-vcodec-dec` and take CCCB fence reference under lock in `drm/imagination`.
+- **`brcmfmac` cold-ARP fix (`#56`, `patches/0064`):** added `arpoe` module parameter (default `1`) and shipped `/etc/modprobe.d/90-xiaomi-cappu-brcmfmac.conf` (`options brcmfmac arpoe=0`). Verified after 25 s idle (`STALE`): `ping -c 4` **4/4, 0% packet loss** (`7.697/19.433/52.117 ms`).
+- **Kernel image size:** uncompressed `Image` `21,895,176` B (`20.88 MiB < 28 MiB` LK limit).
+
+### Wi-Fi & Bluetooth Factory MACs
+- **`90-xiaomi-cappu-wifi.conf`:** disables Wi-Fi powersave (`wifi.powersave = 2`) and MAC randomization (`cloned-mac-address = permanent`, `scan-rand-mac-address = no`) in `/usr/lib/NetworkManager/conf.d/`.
+- **`cappu-factory-mac` & `cappu-factory-mac.service`:** reads factory Wi-Fi and Bluetooth MAC addresses read-only (`ro,noload`, immediately unmounted) from `nvdata`.
+- **`cappu-btaddr` (`/dev/rfkill`-safe):** programs the factory Bluetooth address via Broadcom `0xFC01` using `/dev/rfkill` (`RFKILL_OP_CHANGE`) to work cleanly with `ProtectKernelTunables=true` in `bluetooth.service`.
+
+### GPU & Compositor (`Mesa 26.3.2` `.54` + `phoc-opaque`)
+- **Mesa PowerVR GX6250 `.54`:** synced `cappu-26.3` patches `0001`–`0027` (excluding Android-only `0003` and `0024`), LLVM-free `19 MB` `libgallium-26.3.2.so`, default `WLR_RENDERER=gles2`.
+- **`phoc-opaque` (`5adfaa848b8e`):** added `phoc-patches/0001-render-draw-opaque-surfaces-without-blending.patch` for `phoc-0.59.0` (adapted from Todd Chamberlain).
+- **`glmark2-es2-wayland` (`800×600`, `-b build -b texture`, `WLR_RENDERER=gles2`):**
+  - **`#55` / Mesa `.54`:** Score **`285`** (`build` `317 FPS` / `texture` `256 FPS`), `0` GPU faults.
+  - **`#54` / Mesa `.53`:** Score **`199`** (`build` `211 FPS` / `texture` `189 FPS`).
+  - **`#53` / Mesa `.52` baseline:** Score **`105`** (`build` `131 FPS` / `texture` `82 FPS`).
+
+### Dual Camera & SoftISP (`libcamera v0.8.0`)
+- **Tuning files:** `s5k3l8.yaml` (rear 13 MP) and `s5k5e8.yaml` (front 5 MP).
+- **Contrast AF (`libcamera-patches/0002`):** `sensor_->focusLens()` helper binding `DW9763` (`dw9714`) with frame-settled probe/hill-climb/fine/locked tuning (`AfState = 2` at `focus_absolute = 382`, `LensPosition = 3.734115` on live rear `2048×1536`).
+- **14-bit unpacked Bayer `DebayerEGL` (`libcamera-patches/0003`):** GPU debayering supported; `/etc/libcamera/configuration.yaml` stays on `mode: cpu` by default (`~7.5 fps` vs. `~5.0 fps` at `4208×3120`, `~15–30 fps` vs. `~10–30 fps` at `2048×1536`, `~29.9 fps` at front `1296×972`).
+
+### Hardware Video Achievements & Benchmarks
+- **Zero-copy `MT21C` DMABuf decode + `class_data` UAF fix (`gst-patches/0001`):** filled `bdata`/`class_data` before `gst_element_register` for the `MT21C` raw decoder (`libgstvideo4linux2.so.55`).
+- **Raw V4L2 M2M (`720p30` H.264 → `MT21C` → `NM12` DMABuf):** **`122.1 fps`**, `0` IOMMU faults.
+- **GStreamer `v4l2h264dec` (`1080p30` H.264 High@L4.1, DMABuf → `NV12`/`I420`):** **`47.4–47.8 fps`** (with `glimagesink`: **`45 %` CPU** vs. `174 %` software decode — **8× less user CPU**).
+- **GStreamer `v4l2vp9dec` (`DMABuf → GLMemory`):** `240p`–`480p` (`854×480` cropped) and `1080p` (`1920×1080`) zero-copy (`0` faults).
+- **GNOME Web (Epiphany) YouTube live (VP9 zero-copy DMABuf):** `1080p` **`0` dropped frames** (`79.9 %` CPU idle), `720p60` fullscreen `78.3 %` CPU idle, `0` audio underflows.
+- **Hardware Video Encoding (`mtk-vcodec-enc` + `gst-patches/0003`–`0004`):**
+  - `v4l2h264enc`: `1280×720`, `1408×1056`, and `1920×1088` `High@L4.2` — **`60/60` frames** with IDR in frame 1.
+  - `v4l2vp8enc`: `1280×720` — **`60/60` frames**.
+
+---
+
+## Known Limits
+- SoftISP `DebayerEGL` (14-bit unpacked Bayer, `libcamera-patches/0003`) is supported, while `mode: cpu` remains the default in `/etc/libcamera/configuration.yaml` because it is faster at full rear resolution.
+- VPU firmware `1.2.0` has a hardware/firmware limit for VP8 decoding above `1024 px` width when a segment map is reused across frames.
+
+## Package Pins (`/etc/apk/world`)
+13 patched packages remain pinned against `apk upgrade` overwrites: `mesa`, `mesa-dri-gallium`, `mesa-egl`, `mesa-gbm`, `mesa-gl`, `mesa-gles`, `mesa-vulkan-imagination`, `gst-plugins-good`, `libcamera`, `libcamera-gstreamer`, `libcamera-ipa`, `libcamera-tools`, `phoc`.

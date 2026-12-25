@@ -24,6 +24,7 @@ This port builds on extensive upstream and community work. External contribution
 
 - Bringup, watchdog, timer, IOMMU/M4U handover, `MT6397` poweroff, `TUSB320` USB-C fix, `mtk-vpu` MD32 SRAM power-on, `DW9763` VCM (`dw9714`), `mtk-socinfo` MT8176, `edt-ft5x06` virtual keys, `SENINF` MCLK provider, `s5k3l8`/`s5k5e8` `powered` resume guard, `mtk_mdp_comp` `pm_runtime` fix, and `#52` `vcodec`/`vpu`/`mdp`/`mtu3` fixes (`patches/0001`–`0003`, `0019`, `0025`, `0029`–`0030`, `0036`–`0037`, `0040`–`0043`, `0053`–`0056`)
 - `mt8176-xiaomi-cappu.dts` thermal tuning (`cpu-thermal` `sustainable-power`, passive trip, A53/A72 weights), `DW9763` `lens-focus`, `edt-ft5x06` panel follower, `#53` Wi-Fi SDR104/OOB IRQ, USB host/eye-vrt, sensor `mount-matrix`, white status LED, `vgp4`/`vgp6` pinning (`patches/0058`), and kernel config fragment (`kernel-config/m1-cappu.fragment`)
+- `#54`–`#56` fixes: `CONFIG_BLK_WBT=y`/`CONFIG_BLK_WBT_MQ=y` (`wbt_lat_usec=2000`), `brcmfmac` `arpoe=0` module parameter (`patches/0064`) + `90-xiaomi-cappu-brcmfmac.conf` cold-ARP fix, `nvdata` factory Wi-Fi/BT MAC loader (`cappu-factory-mac`), and `/dev/rfkill`-safe `cappu-btaddr`
 
 ## Mesa (PowerVR GX6250 Vulkan & Zink)
 
@@ -68,12 +69,19 @@ This port builds on extensive upstream and community work. External contribution
 
 ### Authored for This Port (Alex Novak)
 
-- Adaptation of `libcamera-patches/0001-mipad3-cappu-softisp-sensors.patch` to `libcamera v0.8.0` and device-specific tuning (`s5k3l8.yaml`, camera-only PipeWire/WirePlumber units)
+- Adaptation of `libcamera-patches/0001-mipad3-cappu-softisp-sensors.patch` to `libcamera v0.8.0` and device-specific tuning (`s5k3l8.yaml`, `s5k5e8.yaml`, camera-only PipeWire/WirePlumber units)
+- `libcamera-patches/0002-softisp-simple-add-lens-control-and-contrast-af.patch` (`sensor_->focusLens()` helper + contrast AF settling/fine-lock tuning for `DW9763`)
+- `libcamera-patches/0003-softisp-debayer-egl-add-14-bit-unpacked-bayer.patch` (14-bit unpacked Bayer `DebayerEGL` GPU debayering support)
 
-## `wlroots` / Compositor
+## `phoc` / `wlroots` / Compositor
+
+### External Contributors
+
+- **Todd Chamberlain (`t-chamb`)** — base opaque-surface rendering concept adapted for `phoc-0.59.0`
 
 ### Authored for This Port (Alex Novak)
 
+- `phoc-patches/0001-render-draw-opaque-surfaces-without-blending.patch` — opaque-surface draw-without-blending optimization for `phoc-0.59.0` (adapted from Todd Chamberlain)
 - `wlroots-patches/` — `vulkan_read_pixels()` `HOST_VISIBLE` fallback for PowerVR GX6250 ([`wlroots!5609`](https://gitlab.freedesktop.org/wlroots/wlroots/-/merge_requests/5609))
 
 ## TWRP & Packaging Overlay

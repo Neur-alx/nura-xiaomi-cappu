@@ -28,10 +28,9 @@ Mainline Linux (`v7.4-rc7`) port, Device Tree, native open-source **PowerVR Rogu
 | Power / RTC / Input / Sensors | Working | `MT6397` poweroff & 32 kHz RTC, `mtk_wdt` reboot + `suspend_guard`, `BQ24297` charger + guard timer, `BQ27520` fuel gauge, `FT5x46` touch + capacitive keys, `BMI160`/`AK09916` (`mount-matrix`), `CM3232`, `ktd2026` white status LED (`white:status`), `vgp4=1.8 V`/`vgp6=3.3 V` |
 | Recovery (TWRP) | Working | Dual-mode Android/Linux **TWRP `r5`** (`ext4`/`ext2` `fuse2fs` + `e2fsck-147` fallback, `zstd` + `sgdisk`, MTP/backup/restore, USB rescue SSH, 1-click return to Android) |
 
-**Known limits & open app issues:**
+**Known limits:**
 - SoftISP GPU debayering (`DebayerEGL` 14-bit unpacked Bayer, `libcamera-patches/0003`) is supported, while `/etc/libcamera/configuration.yaml` stays on `mode: cpu` by default (faster on full rear resolution: `~7.5 fps` vs. `~5.0 fps` at `4208×3120`, `~15–30 fps` vs. `~10–30 fps` at `2048×1536`, `~29.9 fps` at front `1296×972`).
 - VPU firmware `1.2.0` has a hardware/firmware limit for VP8 decoding above `1024 px` width when a segment map is reused across frames.
-- **App-side issues (not kernel/Mesa bugs):** `tubefeeder` (`clapper-0.10.0-r2` `gstglcolorconvert.c:1409` `EMPTY` caps); Stevia on-screen keyboard in landscape (`exclusive_zone(288)` → `deactivate()`).
 
 ## Benchmarks & Hardware Video
 
@@ -52,7 +51,7 @@ Measured on live hardware (mainline `v7.4-rc7`, Mesa `26.3.2`, no proprietary GP
 
 ## Quick Install
 
-Recommended recovery: dual-mode **[`twrp-3.7.0_11-0-cappu-r5`](https://github.com/Neur-alx/android_twrp_xiaomi_cappu/releases/tag/twrp-3.7.0_11-0-cappu-r5)** (adds the `ext2`/`ext4` `fuse2fs` + `e2fsck-147` fallback for `/linux_boot` and Linux rootfs mounts). Latest published ROM tag: **[`v1.0-beta3`](https://github.com/Neur-alx/nura-xiaomi-cappu/releases/tag/v1.0-beta3)**.
+Recommended recovery: dual-mode **[`twrp-3.7.0_11-0-cappu-r5`](https://github.com/Neur-alx/android_twrp_xiaomi_cappu/releases/tag/twrp-3.7.0_11-0-cappu-r5)** (adds the `ext2`/`ext4` `fuse2fs` + `e2fsck-147` fallback for `/linux_boot` and Linux rootfs mounts). Latest published ROM tag: **[`v1.0-beta4`](https://github.com/Neur-alx/nura-xiaomi-cappu/releases/tag/v1.0-beta4)**.
 
 1. Flash dual-mode TWRP (`r5` recommended; minimum `r4` for `zstd` + `sgdisk`) and boot into recovery.
 2. Install via `adb sideload`, USB-OTG, or `/tmp` (`adb push <zip> /tmp/nura-install.zip`, then Install from `/tmp`) — **do NOT install from Internal Storage** (`/linux_root` / `/sdcard`), as TWRP keeps the ZIP open on `userdata`.
@@ -71,7 +70,8 @@ Recommended recovery: dual-mode **[`twrp-3.7.0_11-0-cappu-r5`](https://github.co
 - `kernel-config/` — `m1-cappu.fragment` kernel config fragment
 - `mesa-patches/` — PowerVR GX6250 Vulkan & Zink patches for Mesa `26.3.2` (`8` base patches; `cappu-26.3/` holds `25` patches from Todd Chamberlain's `cappu-26.3` series; `staging-main/` holds Mesa `main` PDSC fixes)
 - `gst-patches/` — GStreamer `gst-plugins-good` patches (`4` patches: `MT21C` zero-copy decode + V4L2 H.264/VP8 HW encode)
-- `libcamera-patches/` — `libcamera v0.8.0` patches (`3` patches: SoftISP/sensors, lens control & contrast AF, 14-bit unpacked Bayer `DebayerEGL`)
+- `libcamera-patches/` — `libcamera v0.8.0` patches (`0001`–`0003`: SoftISP/sensors, lens control & contrast AF, 14-bit unpacked Bayer `DebayerEGL`)
+- `phoc-patches/` — `phoc-0.59.0` patch (`0001-render-draw-opaque-surfaces-without-blending.patch` opaque-surface optimization)
 - `wlroots-patches/` — `vulkan_read_pixels()` `HOST_VISIBLE | HOST_COHERENT` fallback (`wlroots!5609`)
 - `pmaports-overlay/` — `device-xiaomi-cappu`, `firmware-xiaomi-cappu`, `linux-xiaomi-cappu`, and `mesa-vulkan-imagination-cappu`
 - `initramfs/` — Minimal bringup initramfs
