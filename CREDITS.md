@@ -10,6 +10,7 @@ This port builds on extensive upstream and community work. External contribution
   - Mi Pad 3 (`cappu`) / MT8176 base bringup and initial `mt8176-xiaomi-cappu.dts`
   - `mtk-cpu-mtcmos` MT8176 support, `pmdomain` handover, `mediatek-drm` `DISP_SPLIT` / `UFO_LR`, dual-link `mtk_dsi`, Sharp `NT35523` panel driver (`patches/0008`–`0018`)
   - MT8176 audio (`mt8173-cappu`, `tfa989x`), camera stack (`phy-mtk-mipi-csi-mt8173`, `seninf-mt8173`, `camsv-mt8173`, `s5k3l8`, `s5k5e8`, `mt8173.dtsi`), `vpu`/`vcodec`/`mdp`/`videobuf2`, and runtime/PM/panel/sensor/USB/watchdog fixes (`patches/0049`–`0052`, `0057`)
+  - `#54`–`#55` fixes (`patches/0059`–`0063`): `drm/mediatek` OVL top-byte plane alpha, premultiplied blending on MT8173, `1×1` minimum framebuffer size, `mtk-vcodec-dec` default visible compose rect, and `drm/imagination` CCCB fence reference under job lock
 - **Ryan Brue (`ryanabx`)** — [`ryanabx/linux` (`ryanabx/devices/amazon-suez`)](https://github.com/ryanabx/linux/tree/ryanabx/devices/amazon-suez)
   - MT8173/MT8176 pinctrl, USB `mtu3`, PSCI/CPU MTCMOS power sequencing (`patches/0004`–`0007`)
   - PowerVR `mfgtop`, firmware IRQ wait, queue lock, system-sleep PM, reset/close hardening (`patches/0020`–`0022`, `0031`, `0044`)
@@ -24,7 +25,7 @@ This port builds on extensive upstream and community work. External contribution
 
 - Bringup, watchdog, timer, IOMMU/M4U handover, `MT6397` poweroff, `TUSB320` USB-C fix, `mtk-vpu` MD32 SRAM power-on, `DW9763` VCM (`dw9714`), `mtk-socinfo` MT8176, `edt-ft5x06` virtual keys, `SENINF` MCLK provider, `s5k3l8`/`s5k5e8` `powered` resume guard, `mtk_mdp_comp` `pm_runtime` fix, and `#52` `vcodec`/`vpu`/`mdp`/`mtu3` fixes (`patches/0001`–`0003`, `0019`, `0025`, `0029`–`0030`, `0036`–`0037`, `0040`–`0043`, `0053`–`0056`)
 - `mt8176-xiaomi-cappu.dts` thermal tuning (`cpu-thermal` `sustainable-power`, passive trip, A53/A72 weights), `DW9763` `lens-focus`, `edt-ft5x06` panel follower, `#53` Wi-Fi SDR104/OOB IRQ, USB host/eye-vrt, sensor `mount-matrix`, white status LED, `vgp4`/`vgp6` pinning (`patches/0058`), and kernel config fragment (`kernel-config/m1-cappu.fragment`)
-- `#54`–`#56` fixes: `CONFIG_BLK_WBT=y`/`CONFIG_BLK_WBT_MQ=y` (`wbt_lat_usec=2000`), `brcmfmac` `arpoe=0` module parameter (`patches/0064`) + `90-xiaomi-cappu-brcmfmac.conf` cold-ARP fix, `nvdata` factory Wi-Fi/BT MAC loader (`cappu-factory-mac`), and `/dev/rfkill`-safe `cappu-btaddr`
+- `#54`–`#57` fixes: `CONFIG_BLK_WBT=y`/`CONFIG_BLK_WBT_MQ=y` (`wbt_lat_usec=2000`), `brcmfmac` `arpoe=0` module parameter (`patches/0064`) + `90-xiaomi-cappu-brcmfmac.conf` cold-ARP fix, `CONFIG_BT_LE=y`, `SW_LID` `150 ms` debounce (`patches/0065`) + `90-xiaomi-cappu-lid.conf`, `obex.service` enablement, `nvdata` factory Wi-Fi/BT MAC loader (`cappu-factory-mac`), and `/dev/rfkill`-safe `cappu-btaddr`
 
 ## Mesa (PowerVR GX6250 Vulkan & Zink)
 
@@ -33,8 +34,9 @@ This port builds on extensive upstream and community work. External contribution
 - **Icenowy Zheng** — Upstream Mesa merge requests:
   - `mesa-patches/0001-pvr-mr46452-wsi-mask-storage.patch` (MR `!46452`: WSI image usage override to mask `STORAGE`)
   - `mesa-patches/0002-pvr-mr47573-subpass-external-barriers.patch` (MR `!47573`: `VK_SUBPASS_EXTERNAL` begin/end barrier handling)
-- **Todd Chamberlain (`t-chamb`)** — [`t-chamb/mesa`](https://github.com/t-chamb/mesa) (`cappu-26.3`, `pvr-gx6250-pdsc-fixes`)
-  - PowerVR GX6250 / PCO bringup, explicit multi-planar DRM format modifiers, SLC MCU store-through, triangle merging, translucent/early-fragment/alpha-to-coverage/ISP feedback fixes, and UBO shared-register preloading (`mesa-patches/cappu-26.3/`)
+- **Frank Bouwer** — `mesa-patches/cappu-26.3/0025-pvr-fix-creating-a-2d-view-on-3d-image.patch` (`pvr`: fix creating a 2D view on a 3D image)
+- **Todd Chamberlain (`t-chamb`)** — [`t-chamb/mesa`](https://github.com/t-chamb/mesa) (`cappu-26.3`, `cappu-26.3.3`, `pvr-gx6250-pdsc-fixes`)
+  - PowerVR GX6250 / PCO bringup, explicit multi-planar DRM format modifiers, SLC MCU store-through, triangle merging, translucent/early-fragment/alpha-to-coverage/ISP feedback fixes, UBO shared-register preloading, and transfer PBE / multi-pass submit fixes (`mesa-patches/cappu-26.3/0001`–`0023`, `0026`–`0027`; upstream `0024` is carried as `mesa-patches/0008`, `0003` is Android-only)
   - Staged Mesa `main` PDSC fixes in `mesa-patches/staging-main/` (`03d89a8`, `bc5cf04`, `c1c86c6`)
 
 ### Authored for This Port (Alex Novak)
@@ -69,7 +71,7 @@ This port builds on extensive upstream and community work. External contribution
 
 ### Authored for This Port (Alex Novak)
 
-- Adaptation of `libcamera-patches/0001-mipad3-cappu-softisp-sensors.patch` to `libcamera v0.8.0` and device-specific tuning (`s5k3l8.yaml`, `s5k5e8.yaml`, camera-only PipeWire/WirePlumber units)
+- Adaptation of `libcamera-patches/0001-mipad3-cappu-softisp-sensors.patch` to `libcamera v0.8.0` and device-specific tuning (`s5k3l8.yaml`, `s5k5e8.yaml` — both `CC0-1.0`, camera-only PipeWire/WirePlumber units)
 - `libcamera-patches/0002-softisp-simple-add-lens-control-and-contrast-af.patch` (`sensor_->focusLens()` helper + contrast AF settling/fine-lock tuning for `DW9763`)
 - `libcamera-patches/0003-softisp-debayer-egl-add-14-bit-unpacked-bayer.patch` (14-bit unpacked Bayer `DebayerEGL` GPU debayering support)
 
@@ -77,11 +79,11 @@ This port builds on extensive upstream and community work. External contribution
 
 ### External Contributors
 
-- **Todd Chamberlain (`t-chamb`)** — base opaque-surface rendering concept adapted for `phoc-0.59.0`
+- **Todd Chamberlain (`t-chamb`)** — `phoc-patches/0001-render-draw-opaque-surfaces-without-blending.patch` (opaque-surface draw-without-blending optimization)
 
 ### Authored for This Port (Alex Novak)
 
-- `phoc-patches/0001-render-draw-opaque-surfaces-without-blending.patch` — opaque-surface draw-without-blending optimization for `phoc-0.59.0` (adapted from Todd Chamberlain)
+- Packaging/integration of `phoc-patches/0001-render-draw-opaque-surfaces-without-blending.patch` for `phoc-0.59.0`
 - `wlroots-patches/` — `vulkan_read_pixels()` `HOST_VISIBLE` fallback for PowerVR GX6250 ([`wlroots!5609`](https://gitlab.freedesktop.org/wlroots/wlroots/-/merge_requests/5609))
 
 ## TWRP & Packaging Overlay

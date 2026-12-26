@@ -21,11 +21,11 @@ Clean, data-free TWRP-flashable ROM release for the **Xiaomi Mi Pad 3 (`cappu`, 
 ### Wi-Fi & Bluetooth Factory MACs
 - **`90-xiaomi-cappu-wifi.conf`:** disables Wi-Fi powersave (`wifi.powersave = 2`) and MAC randomization (`cloned-mac-address = permanent`, `scan-rand-mac-address = no`) in `/usr/lib/NetworkManager/conf.d/`.
 - **`cappu-factory-mac` & `cappu-factory-mac.service`:** reads factory Wi-Fi and Bluetooth MAC addresses read-only (`ro,noload`, immediately unmounted) from `nvdata`.
-- **`cappu-btaddr` (`/dev/rfkill`-safe) & `obex.service`:** programs the factory Bluetooth address via Broadcom `0xFC01` using `/dev/rfkill` (`RFKILL_OP_CHANGE`) to work cleanly with `ProtectKernelTunables=true` in `bluetooth.service`, with `obex.service` enabled by default for OBEX Object Push (`00001105`) file transfers.
+- **`cappu-btaddr` (`/dev/rfkill`-safe) & `obex.service`:** programs the factory Bluetooth address via Broadcom `0xFC01` using `/dev/rfkill` (`RFKILL_OP_CHANGE`) to work cleanly with `ProtectKernelTunables=true` in `bluetooth.service`. `obex.service` is enabled and active on the user D-Bus (`org.bluez.obex`; note `00001105` Object Push UUID visibility after the `#57` reboot is still under check).
 
 ### GPU & Compositor (`Mesa 26.3.2` `.54` + `phoc-opaque`)
-- **Mesa PowerVR GX6250 `.54`:** synced `cappu-26.3` patches `0001`–`0027` (excluding Android-only `0003` and `0024`), LLVM-free `19 MB` `libgallium-26.3.2.so`, default `WLR_RENDERER=gles2`.
-- **`phoc-opaque` (`5adfaa848b8e`):** added `phoc-patches/0001-render-draw-opaque-surfaces-without-blending.patch` for `phoc-0.59.0` (adapted from Todd Chamberlain).
+- **Mesa PowerVR GX6250 `.54`:** synced `cappu-26.3` patches `0001`–`0027` (excluding Android-only `0003`; `0024` is already carried as `mesa-patches/0008`). In `v1.0-beta4`, `libvulkan_powervr_mesa.so` is `.54`, while LLVM-free `19 MB` `libgallium-26.3.2.so` / Zink libs remain `.53`; default `WLR_RENDERER=gles2`.
+- **`phoc-opaque` (`5adfaa848b8e`):** added `phoc-patches/0001-render-draw-opaque-surfaces-without-blending.patch` for `phoc-0.59.0` (by Todd Chamberlain).
 - **`glmark2-es2-wayland` (`800×600`, `-b build -b texture`, `WLR_RENDERER=gles2`):**
   - **`#55` / Mesa `.54`:** Score **`285`** (`build` `317 FPS` / `texture` `256 FPS`), `0` GPU faults.
   - **`#54` / Mesa `.53`:** Score **`199`** (`build` `211 FPS` / `texture` `189 FPS`).
@@ -41,7 +41,11 @@ Clean, data-free TWRP-flashable ROM release for the **Xiaomi Mi Pad 3 (`cappu`, 
 - **Raw V4L2 M2M (`720p30` H.264 → `MT21C` → `NM12` DMABuf):** **`122.1 fps`**, `0` IOMMU faults.
 - **GStreamer `v4l2h264dec` (`1080p30` H.264 High@L4.1, DMABuf → `NV12`/`I420`):** **`47.4–47.8 fps`** (with `glimagesink`: **`45 %` CPU** vs. `174 %` software decode — **8× less user CPU**).
 - **GStreamer `v4l2vp9dec` (`DMABuf → GLMemory`):** `240p`–`480p` (`854×480` cropped) and `1080p` (`1920×1080`) zero-copy (`0` faults).
-- **GNOME Web (Epiphany) YouTube live (VP9 zero-copy DMABuf):** `1080p` **`0` dropped frames** (`79.9 %` CPU idle), `720p60` fullscreen `78.3 %` CPU idle, `0` audio underflows.
+- **GNOME Web (Epiphany, `#57` / Mesa `.54` / `WLR_RENDERER=gles2`, `webkit2gtk-6.0 2.54.4-r1`, `Dmabuf Passthrough` `DMA_DRM`/`YU12`):**
+  - Local `1080p30` H.264: **`~29.9 fps`** (after a one-time `t ≈ 2.35 s` loop reset), **`0` dropped**, `89.4 %` CPU idle, `119.0` GPU IRQs/s.
+  - Local `1080p30` VP9: **`29.7 fps`**, **`0` dropped**, `84.9 %` CPU idle, `264.1` GPU IRQs/s (vs. software VP9: `18.5 fps`, `29` dropped, `63.1 %` idle, `622.6` GPU IRQs/s).
+  - Live YouTube MSE (`mlguGHEeVO0`, auto-negotiated **`1080p60` `60000/1001`**): `vcodec 65.4/s`, `vpu 191.4/s`, `gpu 1001.0/s`, `ovl 60.4/s`, `66.8 %` CPU idle, `Shmem` `1834–1931 MB`, `0` underflows/drops in journal.
+  - *(Pre-`beta3` baseline on Mesa `.51` / `WLR_RENDERER=vulkan` / `ZINK_DEBUG=rp`: `1080p` `0` dropped / `79.9 %` CPU idle, `720p60` fullscreen `78.3 %` CPU idle.)*
 - **Hardware Video Encoding (`mtk-vcodec-enc` + `gst-patches/0003`–`0004`):**
   - `v4l2h264enc`: `1280×720`, `1408×1056`, and `1920×1088` `High@L4.2` — **`60/60` frames** with IDR in frame 1.
   - `v4l2vp8enc`: `1280×720` — **`60/60` frames**.
@@ -51,6 +55,9 @@ Clean, data-free TWRP-flashable ROM release for the **Xiaomi Mi Pad 3 (`cappu`, 
 ## Known Limits
 - SoftISP `DebayerEGL` (14-bit unpacked Bayer, `libcamera-patches/0003`) is supported, while `mode: cpu` remains the default in `/etc/libcamera/configuration.yaml` because it is faster at full rear resolution.
 - VPU firmware `1.2.0` has a hardware/firmware limit for VP8 decoding above `1024 px` width when a segment map is reused across frames.
+- **Speaker safety:** `tfa989x` runs in DSP-bypass without stock speaker protection; boost stays off, kernel caps `DAC1 Playback Volume` at `143` (`−12 dB`; UCM default `135` / `−15 dB`), and `STO2 ADC Boost Gain Volume` must stay `0`.
+- **Browser video / `Shmem`:** YouTube auto-negotiates `1080p60` (`60000/1001`) on high-frame-rate videos in Epiphany (`~1000` GPU IRQs/s, `~1.8–1.9 GiB` `Shmem`); switching the player to `30 fps` lowers load.
+- **Bluetooth OBEX:** `obex.service` is active on the user D-Bus (`org.bluez.obex`), but `00001105` (OBEX Object Push) was not listed in `bluetoothctl show` after the `#57` reboot.
 
 ## Package Pins (`/etc/apk/world`)
 13 patched packages remain pinned against `apk upgrade` overwrites: `mesa`, `mesa-dri-gallium`, `mesa-egl`, `mesa-gbm`, `mesa-gl`, `mesa-gles`, `mesa-vulkan-imagination`, `gst-plugins-good`, `libcamera`, `libcamera-gstreamer`, `libcamera-ipa`, `libcamera-tools`, `phoc`.
