@@ -28,13 +28,6 @@ Mainline Linux (`v7.4-rc7`) port, Device Tree, native open-source **PowerVR Rogu
 | Power / RTC / Input / Sensors | Working | `MT6397` poweroff & 32 kHz RTC, `mtk_wdt` reboot + `suspend_guard`, `BQ24297` charger + guard timer, `BQ27520` fuel gauge, `FT5x46` touch + capacitive keys, `BMI160`/`AK09916` (`mount-matrix`), `CM3232`, `ktd2026` white status LED (`white:status`), `vgp4=1.8 V`/`vgp6=3.3 V` |
 | Recovery (TWRP) | Working | Dual-mode Android/Linux **TWRP `r5`** (`ext4`/`ext2` `fuse2fs` + `e2fsck-147` fallback, `zstd` + `sgdisk`, MTP/backup/restore, USB rescue SSH, 1-click return to Android) |
 
-**Known limits:**
-- SoftISP GPU debayering (`DebayerEGL` 14-bit unpacked Bayer, `libcamera-patches/0003`) is supported, while `/etc/libcamera/configuration.yaml` stays on `mode: cpu` by default (faster on full rear resolution: `~7.5 fps` vs. `~5.0 fps` at `4208×3120`, `~15–30 fps` vs. `~10–30 fps` at `2048×1536`, `~29.9 fps` at front `1296×972`).
-- VPU firmware `1.2.0` has a hardware/firmware limit for VP8 decoding above `1024 px` width when a segment map is reused across frames.
-- **Speaker safety:** `tfa989x` runs both `TFA9891` amplifiers in DSP-bypass without stock speaker protection; the boost converter stays disabled and `DAC1 Playback Volume` is kernel-capped at `143` (`−12 dB`; UCM default `135` / `−15 dB`). Keep `STO2 ADC Boost Gain Volume` at `0`.
-- **Browser video / `Shmem`:** YouTube auto-negotiates `1080p60` (`60000/1001`) on high-frame-rate videos in Epiphany (`webkit2gtk-6.0 2.54.4-r1`), which drives `~1000` GPU IRQs/s and `~1.8–1.9 GiB` `Shmem` (select `30 fps` in the player UI if needed).
-- **Bluetooth OBEX:** `obex.service` is active on the user D-Bus (`org.bluez.obex`), though the `00001105` (OBEX Object Push) UUID was not listed in `bluetoothctl show` after the `#57` reboot and remains to be re-verified.
-
 ## Benchmarks & Hardware Video
 
 Measured on live hardware (mainline `v7.4-rc7`, Mesa `26.3.2`, no proprietary GPU userspace blobs):
