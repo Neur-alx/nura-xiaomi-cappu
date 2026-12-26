@@ -76,6 +76,9 @@ source="
 	bluetooth-10-cappu-btaddr.conf
 	90-xiaomi-cappu-brcmfmac.conf
 	90-xiaomi-cappu-lid.conf
+	90-xiaomi-cappu-sysctl.conf
+	90-xiaomi-cappu-system.conf
+	postmarketos-zram-swap-90-xiaomi-cappu.conf
 "
 
 build() {
@@ -218,6 +221,15 @@ package() {
 	install -Dm644 "$srcdir/90-xiaomi-cappu-lid.conf" \
 		"$pkgdir/etc/systemd/logind.conf.d/90-xiaomi-cappu-lid.conf"
 
+	install -Dm644 "$srcdir/90-xiaomi-cappu-sysctl.conf" \
+		"$pkgdir/etc/sysctl.d/90-xiaomi-cappu.conf"
+
+	install -Dm644 "$srcdir/90-xiaomi-cappu-system.conf" \
+		"$pkgdir/etc/systemd/system.conf.d/90-xiaomi-cappu.conf"
+
+	install -Dm644 "$srcdir/postmarketos-zram-swap-90-xiaomi-cappu.conf" \
+		"$pkgdir/etc/systemd/system/postmarketos-zram-swap.service.d/90-xiaomi-cappu.conf"
+
 	mkdir -p "$pkgdir/etc/systemd/user/default.target.wants" \
 		"$pkgdir/etc/systemd/user/camera-pipewire.service.wants"
 	ln -s /usr/lib/systemd/user/camera-pipewire.service \
@@ -228,16 +240,41 @@ package() {
 		"$pkgdir/etc/systemd/user/default.target.wants/obex.service"
 
 	# Mask stock PipeWire/WirePlumber user units (audio runs on PulseAudio + UCM2;
-	# cameras run via dedicated camera-pipewire/camera-wireplumber units above)
-	# and clampazzo (phoc runs in session scope outside user@10000.service, so
-	# clampazzo exits with EOPNOTSUPP; cappu-uclamp-ui via greetd ExecStartPost handles it)
-	mkdir -p "$pkgdir/etc/systemd/user"
-	for unit in pipewire.service pipewire.socket pipewire-pulse.socket wireplumber.service clampazzo.path clampazzo.service; do
+	# cameras run via dedicated camera-pipewire/camera-wireplumber units above),
+	# unused tablet/mobile helpers, and clampazzo (phoc runs in session scope
+	# outside user@10000.service, so clampazzo exits with EOPNOTSUPP; its
+	# CPUWeight=100 drop-ins would otherwise enable the cpu controller inside
+	# session.slice/app.slice and reset child uclamp.min to 0).
+	mkdir -p "$pkgdir/etc/systemd/user/service.d" \
+		"$pkgdir/etc/systemd/user/scope.d" \
+		"$pkgdir/etc/systemd/system" \
+		"$pkgdir/etc/skel/.config/autostart"
+	for unit in ModemManager.service tuned.service tuned-ppd.service cups.service cups.socket cups.path; do
+		ln -s /dev/null "$pkgdir/etc/systemd/system/$unit"
+	done
+	for unit in \
+		pipewire.service \
+		pipewire.socket \
+		pipewire-pulse.socket \
+		wireplumber.service \
+		clampazzo.path \
+		clampazzo.service \
+		fbd-alert-slider.service \
+		org.gnome.SettingsDaemon.Smartcard.service \
+		org.gnome.SettingsDaemon.Wwan.service \
+		org.gnome.SettingsDaemon.PrintNotifications.service \
+		org.gnome.SettingsDaemon.UsbProtection.service; do
 		ln -s /dev/null "$pkgdir/etc/systemd/user/$unit"
+	done
+	ln -s /dev/null "$pkgdir/etc/systemd/user/service.d/clampazzo.conf"
+	ln -s /dev/null "$pkgdir/etc/systemd/user/scope.d/clampazzo.conf"
+	for f in org.gnome.Evolution-alarm-notify.desktop localsearch-3.desktop geoclue-demo-agent.desktop; do
+		printf '[Desktop Entry]\nType=Application\nName=%s\nHidden=true\n' "$f" \
+			> "$pkgdir/etc/skel/.config/autostart/$f"
 	done
 }
 sha512sums="
-dd766a6101c39b04fedc6a593bd1b7804e12fc84394d39cb99bc0c1dbec7fd5becb52a6671fc7e10ab5db625e6b81535ccb17fffea23c54cfef5f6f092e9e22d  deviceinfo
+5a3592e7ea5673b17b6bcf09653b6d4ed10bad91a2ffcf50b8a3d8f8ad5b1d8c012c7c6a34dcad0d4bdb1974bc7c58f0191e4ebdac4aed4237468fc0e513c0d4  deviceinfo
 ce8748ab1850b2a35e4dbb53c4175c767110ce83575365f5b40f57fe5d5fac6416eef859aef1c001a124f23341802df08e2bd48f1313b56e361f01e8a6aa1392  kernel-cmdline.conf
 4052f0a63cf6b1fd41de9735a0e85b9953ecb9522e4e29c845674dde97f9b17e60ab05ccb556bd838c6923f3a6bcf0ca30d881c774573f31d7be9d2e46db809a  modules-initfs
 8a2d017380614e0a04b4e80f5c5c501991487bc56aa72af8087fb0a356c6c78580921215b379a2ca833e1fc233eceaf940c2c1b2f816f22718d880258564b93b  90-xiaomi-cappu.conf
@@ -279,4 +316,7 @@ a1ad4efb7d8ed47adb5a10978ed2a96f79619e4e3089f44388ec5df6af05015b9578db936bef0fc5
 9bb6551c4d56235dd3002d4a138a54b7f2ca5ef9fdd237776d4c612ad471f772893286e5d13df82b0746aab8931d4968dcd7a33730affcb0199cffd1aad24e60  bluetooth-10-cappu-btaddr.conf
 36ca516adaf669e0f4751c6c9107948a44a9752618d110cd008307bf3d5591c3cefb2c9b25046fe8d43e764e043c7aa7e158bfd8524bf6ccf03b5e623e9470f2  90-xiaomi-cappu-brcmfmac.conf
 8bde917cf2bc91d85394028ec383522f37895a8bb54d5653db9eaa668d1307a3e7d0e49eba68485ceb0a5e3964dadd290018c5e3e7f322a7f4dcc672bd4a1fb4  90-xiaomi-cappu-lid.conf
+7d3c37bc3dd929b0f1de0dabf68ef04f22263c535054fe585b396301bef3e2d1b04ad0d7f8c358ee91c067787e11982ce9155f9c9f79f6a504d770fda18d9883  90-xiaomi-cappu-sysctl.conf
+94be6d859f9ae8efdfd2be61d6c5f45f8ee83f2752a40e9060e3967fe3c7b7a7b5dd8dcf51b0259b1cefcdbb081e7dcd231eeb8406bac0208cc0d5ed6fdf61c5  90-xiaomi-cappu-system.conf
+c2d6ddceb8b3f1ccad9a582bd275d057475d7b003459c3935238f0f25e2f4afde6bbffef4241792369f947fdea3b7f2f02a0298be732aad5ee58366336fd1d60  postmarketos-zram-swap-90-xiaomi-cappu.conf
 "

@@ -16,7 +16,7 @@ Mainline Linux (`v7.4-rc7`) port, Device Tree, native open-source **PowerVR Rogu
 
 | Area | Status | Notes |
 | :--- | :--- | :--- |
-| CPU / Thermal / `uclamp` | Working | 6-core SMP (`mtk-cpu-mtcmos`, `mtk-cpufreq` `schedutil`); tuned `cpu-thermal` (`4000 mW`, `78 °C` passive trip, A53/A72 weights `1024`/`3072`); `uclamp.min` UI boost for `phoc` |
+| CPU / Thermal / `uclamp` | Working | 6-core SMP (`mtk-cpu-mtcmos`, `mtk-cpufreq` `schedutil`); tuned `cpu-thermal` (`4000 mW`, `78 °C` passive trip, A53/A72 weights `1024`/`3072`); `uclamp.min` (`666` / `65 %`) active across `phoc`, `phosh`, and apps (`clampazzo` `CPUWeight=100` drop-ins masked); `lz4` `zram` (`50 %` RAM), `vm.swappiness=100`, `vm.page-cluster=0` |
 | Display & IOMMU | Working | Dual-DSI Sharp `NT35523` (`1536×2048`), M4U IOMMU (`enable_4GB=1`), `LP8556` backlight, `TPS65132` bias |
 | GPU (PowerVR / Zink) | Working | Native PowerVR GX6250 Vulkan 1.2 + Zink (`WLR_RENDERER=gles2` default) with `mesa-patches/` (WSI, subpass barriers, deferred VMA unmap, CSB recycle pool, `0007` GX6250 conformant gate, `0008` Zink shadow blit fix), `mesa-patches/cappu-26.3/` (`0001`–`0027`, excluding Android-only `0003`; `0024` is carried as `mesa-patches/0008`), LLVM-free `19 MB` `libgallium`, `phoc-patches/0001` opaque-surface optimization, and `wlroots!5609` readback fallback |
 | HW Video (H.264 / VP8 / VP9) | Working | `mtk-vpu` + `mtk-vcodec` + `gst-patches/` `MT21C` zero-copy DMABuf bridge (`v4l2*decraw ! v4l2convert`, with `class_data` UAF fix in `0001`); verified 1080p30 playback in Epiphany and Showtime. HW encode: `v4l2h264enc` up to `1920×1088` `High@L4.2` (`60/60`, first-frame IDR) and `v4l2vp8enc` up to `1280×720` via `gst-patches/0003`–`0004` |
@@ -64,7 +64,7 @@ Recommended recovery: dual-mode **[`twrp-3.7.0_11-0-cappu-r5`](https://github.co
 2. Install via `adb sideload`, USB-OTG, or `/tmp` (`adb push <zip> /tmp/nura-install.zip`, then Install from `/tmp`) — **do NOT install from Internal Storage** (`/linux_root` / `/sdcard`), as TWRP keeps the ZIP open on `userdata`.
 3. Reboot to system. Default user is **`user`** (PIN **`123456`** — change immediately with `passwd`).
 
-- **Tablet image:** Debloated out of the box (no phone/SMS/eSIM apps), GNOME Web (Epiphany) instead of Firefox, Showtime video player, and auto-rotation enabled by default.
+- **Tablet image:** Debloated out of the box (no phone/SMS/eSIM apps; `ModemManager`, `tuned`, `cups`, `fbd-alert-slider`, unused `gsd-*`, and `Evolution-alarm-notify`/`localsearch-3`/`geoclue-demo-agent` autostart disabled), `ShowStatus=error`, GNOME Web (Epiphany) instead of Firefox, Showtime video player, and auto-rotation enabled by default.
 - **Pinned packages (`/etc/apk/world`):** 13 patched packages are pinned to protect against accidental overwrites during `apk upgrade` (`mesa*`, `gst-plugins-good`, `libcamera*`, `phoc`: specifically `mesa`, `mesa-dri-gallium`, `mesa-egl`, `mesa-gbm`, `mesa-gl`, `mesa-gles`, `mesa-vulkan-imagination`, `gst-plugins-good`, `libcamera`, `libcamera-gstreamer`, `libcamera-ipa`, `libcamera-tools`, `phoc`).
 - **Auto-resize:** Root partition expands to fill `userdata` (~54 GiB) on first boot.
 - **Rescue SSH:** Available over USB gadget in TWRP (standard Nura/postmarketOS USB networking).
