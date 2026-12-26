@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alex Novak <neur-alx@agentmail.to>
+Date: Sat, 26 Dec 2026 19:16:53 +0100
+Subject: [PATCH] arm64: dts: mediatek: cappu: tighten thermal polling and
+ balance cooling weights
+
+Reduce cpu-thermal polling-delay-passive from 1000 ms to 200 ms to damp
+power_allocator overshoot/undershoot on MT8176, and balance map0 (4x A53)
+and map1 (2x A72) cooling contributions from 1024:3072 to 2048:2048 so the
+little cluster is no longer pinned at 507 MHz before the big cluster scales.
+---
+ arch/arm64/boot/dts/mediatek/mt8176-xiaomi-cappu.dts | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt8176-xiaomi-cappu.dts b/arch/arm64/boot/dts/mediatek/mt8176-xiaomi-cappu.dts
+index fc8b1fb52..0a48fd67a 100644
+--- a/arch/arm64/boot/dts/mediatek/mt8176-xiaomi-cappu.dts
++++ b/arch/arm64/boot/dts/mediatek/mt8176-xiaomi-cappu.dts
+@@ -1527,6 +1527,7 @@ &camsv1 {
+ };
+ 
+ &cpu_thermal {
++	polling-delay-passive = <200>;
+ 	sustainable-power = <4000>;
+ 
+ 	trips {
+@@ -1543,11 +1544,11 @@ map0 {
+ 					 <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+ 					 <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+ 					 <&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+-			contribution = <1024>;
++			contribution = <2048>;
+ 		};
+ 
+ 		map1 {
+-			contribution = <3072>;
++			contribution = <2048>;
+ 		};
+ 	};
+ };
+-- 
+2.56.1
+

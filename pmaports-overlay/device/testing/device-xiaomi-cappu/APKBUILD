@@ -230,6 +230,13 @@ package() {
 	install -Dm644 "$srcdir/postmarketos-zram-swap-90-xiaomi-cappu.conf" \
 		"$pkgdir/etc/systemd/system/postmarketos-zram-swap.service.d/90-xiaomi-cappu.conf"
 
+	# Work around Rafostar/clapper#560 (clapper 0.10.0-r2 gluploader crashes in
+	# gstglcolorconvert.c:1409 with EMPTY caps on DMA_DRM buffers); keep only
+	# glimporter symlinked so apk upgrade updates the .so transparently.
+	mkdir -p "$pkgdir/usr/lib/xiaomi-cappu/clapper-importers"
+	ln -s /usr/lib/clapper-0.0/gst/plugin/importers/libgstclapperglimporter.so \
+		"$pkgdir/usr/lib/xiaomi-cappu/clapper-importers/libgstclapperglimporter.so"
+
 	mkdir -p "$pkgdir/etc/systemd/user/default.target.wants" \
 		"$pkgdir/etc/systemd/user/camera-pipewire.service.wants"
 	ln -s /usr/lib/systemd/user/camera-pipewire.service \
@@ -274,13 +281,13 @@ package() {
 	done
 }
 sha512sums="
-5a3592e7ea5673b17b6bcf09653b6d4ed10bad91a2ffcf50b8a3d8f8ad5b1d8c012c7c6a34dcad0d4bdb1974bc7c58f0191e4ebdac4aed4237468fc0e513c0d4  deviceinfo
+89f09d2b30e76520fe52f7bf0644fa9a03d01ef429db9534f8a14d85904b1529f97c5a1f2406040ac0cb2cc0c67feae5922f125b2b1a3d4293c550ec15715b63  deviceinfo
 ce8748ab1850b2a35e4dbb53c4175c767110ce83575365f5b40f57fe5d5fac6416eef859aef1c001a124f23341802df08e2bd48f1313b56e361f01e8a6aa1392  kernel-cmdline.conf
 4052f0a63cf6b1fd41de9735a0e85b9953ecb9522e4e29c845674dde97f9b17e60ab05ccb556bd838c6923f3a6bcf0ca30d881c774573f31d7be9d2e46db809a  modules-initfs
-8a2d017380614e0a04b4e80f5c5c501991487bc56aa72af8087fb0a356c6c78580921215b379a2ca833e1fc233eceaf940c2c1b2f816f22718d880258564b93b  90-xiaomi-cappu.conf
-cdb6f7799f912d72d94d29ab6c9314f21c5b79ec229114648111ac5d6edc20968c6f149b36aaa6a6be9934d9100208512b09054096f3fa6551c6e5af77351838  90-xiaomi-cappu.sh
+133b385c3d7e7d02dcdc5b9df7dd4f60ba0872e72e26e46a341298285cfe11f01081296ecc90baa00c690f5faf090d9d2197ca3a5ee9356814d3c7fc0ffab49f  90-xiaomi-cappu.conf
+6065f399935d58bd7c7de011aaf40bd84dfeef2f47ae031f60f1068ad9ed574bbfa1562e7e0df37eb5f696381e9c7a5230535af64ecfe947cd31f07aae7dc3cd  90-xiaomi-cappu.sh
 9e82fb08fb77ac16e2fb9559e409bf11675dacdcebb27faed9f9f879186eb27b2c6760699858d147e6f4f3c2f2bf73bfa91ab0e85039b8eaaed8ce095233c633  cappu-greetd-config.toml
-2c0637c1c2cd90d145d7a1ad5f2c3ea1e7fdc08dd9dd7958a98fc0bd50e772b882af8c38444acdf0626e9947c491c917a4c7ca68c3ce48dee0edec5d969be27f  greetd-zz-xiaomi-cappu.conf
+978dd09d5123b542a678b019c5dd1d0128ebc3787d12d4e3f16b521e3f81d570b94219488cd9e3943bad6c7f23306d4ba09f7f7ce197cc61f4a8fb48f53809f0  greetd-zz-xiaomi-cappu.conf
 dc22c917b952d552a154a1b750881ddddb4fa29909797fcbd67a0e7a10fe4405cdcb791d1e757451a5665cdc936a828cbca02b4e7da8fe36a7394aef11e6d2fb  coredump-90-xiaomi-cappu.conf
 03452d35b046f6ea0ae76571d13575972c9aa1045c0b0589acce1dfff14268cea4e3175394e665494312978aa5dc8b2041db94bb3d8c8df9977c613da426f65b  powervr-bigstack.c
 ddda4a8216eab9829e73bf3b001c6735fbec5b653f2e483c8599c13ba7e7ba317c335f437db73390bddc1ef0dba1e15fb0b2177ba19eb593fbee7056907f562b  61-sensor-xiaomi-cappu.hwdb

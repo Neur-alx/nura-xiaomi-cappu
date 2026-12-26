@@ -7,3 +7,4 @@ export MOZ_ENABLE_WAYLAND=1
 export PVR_ASYNC_SUBMIT=1
 export GST_PLUGIN_SCANNER=/usr/libexec/gstreamer-1.0/gst-plugin-scanner
 export GST_PLUGIN_FEATURE_RANK=dav1ddec:NONE,av1dec:NONE
+export CLAPPER_SINK_IMPORTER_PATH=/usr/lib/xiaomi-cappu/clapper-importers

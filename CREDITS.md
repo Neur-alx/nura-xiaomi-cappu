@@ -25,7 +25,7 @@ This port builds on extensive upstream and community work. External contribution
 
 - Bringup, watchdog, timer, IOMMU/M4U handover, `MT6397` poweroff, `TUSB320` USB-C fix, `mtk-vpu` MD32 SRAM power-on, `DW9763` VCM (`dw9714`), `mtk-socinfo` MT8176, `edt-ft5x06` virtual keys, `SENINF` MCLK provider, `s5k3l8`/`s5k5e8` `powered` resume guard, `mtk_mdp_comp` `pm_runtime` fix, and `#52` `vcodec`/`vpu`/`mdp`/`mtu3` fixes (`patches/0001`–`0003`, `0019`, `0025`, `0029`–`0030`, `0036`–`0037`, `0040`–`0043`, `0053`–`0056`)
 - `mt8176-xiaomi-cappu.dts` thermal tuning (`cpu-thermal` `sustainable-power`, passive trip, A53/A72 weights), `DW9763` `lens-focus`, `edt-ft5x06` panel follower, `#53` Wi-Fi SDR104/OOB IRQ, USB host/eye-vrt, sensor `mount-matrix`, white status LED, `vgp4`/`vgp6` pinning (`patches/0058`), and kernel config fragment (`kernel-config/m1-cappu.fragment`)
-- `#54`–`#57` fixes: `CONFIG_BLK_WBT=y`/`CONFIG_BLK_WBT_MQ=y` (`wbt_lat_usec=2000`), `brcmfmac` `arpoe=0` module parameter (`patches/0064`) + `90-xiaomi-cappu-brcmfmac.conf` cold-ARP fix, `CONFIG_BT_LE=y`, `SW_LID` `150 ms` debounce (`patches/0065`) + `90-xiaomi-cappu-lid.conf`, `obex.service` enablement, `nvdata` factory Wi-Fi/BT MAC loader (`cappu-factory-mac`), and `/dev/rfkill`-safe `cappu-btaddr`
+- `#54`–`#58` fixes: `CONFIG_BLK_WBT=y`/`CONFIG_BLK_WBT_MQ=y` (`wbt_lat_usec=2000`), `brcmfmac` `arpoe=0` module parameter (`patches/0064`) + `90-xiaomi-cappu-brcmfmac.conf` cold-ARP fix, `CONFIG_BT_LE=y`, `SW_LID` `150 ms` debounce (`patches/0065`) + `90-xiaomi-cappu-lid.conf`, `cpu-thermal` `200 ms` polling & balanced `2048:2048` cooling weights (`patches/0066`), `obex.service` enablement, `nvdata` factory Wi-Fi/BT MAC loader (`cappu-factory-mac`), and `/dev/rfkill`-safe `cappu-btaddr`
 
 ## Mesa (PowerVR GX6250 Vulkan & Zink)
 
@@ -96,5 +96,5 @@ This port builds on extensive upstream and community work. External contribution
 
 ### Authored for This Port (Alex Novak)
 
-- `pmaports-overlay/` (`device-xiaomi-cappu`, `firmware-xiaomi-cappu`, `linux-xiaomi-cappu`, `mesa-vulkan-imagination-cappu`), runtime environment, `uclamp` UI boost (`cappu-uclamp-ui`), 2 A USB-C charger guard (`cappu-charger-init`), UCM2 (`cappu.conf` / `HiFi.conf`), and `powervr-bigstack.c`
+- `pmaports-overlay/` (`device-xiaomi-cappu`, `firmware-xiaomi-cappu`, `linux-xiaomi-cappu`, `mesa-vulkan-imagination-cappu`), runtime environment, update-safe `CLAPPER_SINK_IMPORTER_PATH` workaround (`Rafostar/clapper#560`), update-safety hardening (`deviceinfo_flash_kernel_on_update="false"`, `/boot` sync, 20 `/etc/apk/world` pins), `uclamp` UI boost (`cappu-uclamp-ui`), 2 A USB-C charger guard (`cappu-charger-init`), UCM2 (`cappu.conf` / `HiFi.conf`), and `powervr-bigstack.c`
 - Dual-mode Android/Linux TWRP integration (`android_twrp_xiaomi_cappu`)
