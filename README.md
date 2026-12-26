@@ -47,11 +47,11 @@ Measured on live hardware (mainline `v7.4-rc7`, Mesa `26.3.2`, no proprietary GP
   - Raw V4L2 M2M (`720p30` H.264 → `MT21C` → `NM12` DMABuf): **`122.1 fps`**, `0` IOMMU faults.
   - GStreamer `v4l2h264dec` (`1080p30` H.264 High@L4.1, DMABuf → `NV12`/`I420`): **`47.4–47.8 fps`** (with `glimagesink`: **`45 %` CPU** vs. `174 %` software decode — **8× less user CPU**).
   - GStreamer `v4l2vp9dec` (`DMABuf → GLMemory`): `240p`–`480p` (`854×480` cropped) & `1080p` (`1920×1080`) all zero-copy (`0` faults).
-  - **GNOME Web (Epiphany, `v1.0-beta4` / `#57` / Mesa `.54` / `WLR_RENDERER=gles2`, `webkit2gtk-6.0 2.54.4-r1`, `Dmabuf Passthrough` `DMA_DRM`/`YU12`):**
+  - **GNOME Web (Epiphany, `v1.0-beta4` / `#57` / Mesa `.54` / `WLR_RENDERER=gles2`, `webkit2gtk-6.0 2.54.4-r1`, `Dmabuf Passthrough` `DMA_DRM`/`YU12`, with `uclamp`/`zram`/debloat tuning):**
+    - Live YouTube **`1080p`** (smooth playback, all UI/browser processes on A72 via `eff_uclamp=666/1024`): **`85.9 %` CPU idle** (`usr 6.4 %`, `sys 5.7 %`, `irq 1.6 %`, `sirq 0.3 %`, `iow 0.0 %`), `vcodec 65.6/s`, `vpu 191.8/s`, `ovl 60.0/s`, **`gpu 321.2/s`**, `Shmem 1305 MB` flat, `MemAvailable 983–1020 MB`, `SwapUsed 64 MB` (`lz4`), `WebKitWebProcess 43.0 %` / `phoc 11.8 %` / `epiphany 6.2 %`, `0` `dmesg` errors (`cpu-thermal 80.2 °C`).
     - Local `1080p30` H.264: **`~29.9 fps`** (after a one-time `t ≈ 2.35 s` loop reset), **`0` dropped**, `89.4 %` CPU idle, `119.0` GPU IRQs/s (`WEBKIT_GST_DMABUF_SINK_DISABLED=1` worsens this to `294.7` GPU IRQs/s / `78.9 %` idle).
     - Local `1080p30` VP9: **`29.7 fps`**, **`0` dropped**, `84.9 %` CPU idle, `264.1` GPU IRQs/s (vs. software VP9: `18.5 fps`, `29` dropped, `63.1 %` idle, `622.6` GPU IRQs/s).
-    - Live YouTube MSE (`mlguGHEeVO0`, auto-negotiated **`1080p60` `60000/1001`**): `vcodec 65.4/s`, `vpu 191.4/s`, `gpu 1001.0/s`, `ovl 60.4/s`, `66.8 %` CPU idle, `Shmem` `1834–1931 MB`, `0` underflows/drops in journal.
-    - *(Earlier pre-`beta3` baseline on Mesa `.51` / `WLR_RENDERER=vulkan` / `ZINK_DEBUG=rp`: `1080p` `0` dropped frames / `79.9 %` CPU idle, `720p60` fullscreen `78.3 %` CPU idle.)*
+    - *(Before `clampazzo`/`zram`/debloat fix, live YouTube MSE `mlguGHEeVO0` at `1080p60` `60000/1001` drew `gpu 1001.0/s`, `Shmem 1834–1931 MB`, and `66.8 %` CPU idle; earlier pre-`beta3` baseline on Mesa `.51` / `WLR_RENDERER=vulkan` / `ZINK_DEBUG=rp`: `1080p` `0` dropped / `79.9 %` CPU idle, `720p60` fullscreen `78.3 %` CPU idle.)*
 - **Hardware Video Encoding** (`mtk-vcodec-enc` + `gst-patches/0003`–`0004`):
   - `v4l2h264enc`: `1280×720`, `1408×1056`, and `1920×1088` `High@L4.2` — **`60/60` frames** with IDR in frame 1.
   - `v4l2vp8enc`: `1280×720` — **`60/60` frames**.
