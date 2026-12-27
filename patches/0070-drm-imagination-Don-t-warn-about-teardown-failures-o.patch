@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ryan Brue <ryanbrue.dev@gmail.com>
+Date: Thu, 19 Nov 2026 00:20:42 -0600
+Subject: [PATCH 70/76] drm/imagination: Don't warn about teardown failures on
+ a lost device
+
+Once the GPU is lost, MMU flushes and firmware cleanup commands fail with
+-EIO by design, and every object freed afterwards trips a WARN_ON: when
+an MT8695 (GE8300) board lost its GPU with two clients open, closing
+them gave 18 splats from pvr_vm_mips_unmap() and
+pvr_hwrt_dataset_release(), enough to push the "GPU device lost" message
+itself out of the kernel log buffer.
+
+Keep the warnings for a device that isn't lost.
+
+Signed-off-by: Ryan Brue <ryanbrue.dev@gmail.com>
+---
+ drivers/gpu/drm/imagination/pvr_free_list.c | 2 +-
+ drivers/gpu/drm/imagination/pvr_hwrt.c      | 6 ++++--
+ drivers/gpu/drm/imagination/pvr_vm_mips.c   | 5 ++++-
+ 3 files changed, 9 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/gpu/drm/imagination/pvr_free_list.c b/drivers/gpu/drm/imagination/pvr_free_list.c
+index 67607e220..8afcb09fe 100644
+--- a/drivers/gpu/drm/imagination/pvr_free_list.c
++++ b/drivers/gpu/drm/imagination/pvr_free_list.c
+@@ -512,7 +512,7 @@ pvr_free_list_release(struct kref *ref_count)
+ 					       free_list->fw_obj, 0);
+ 	}
+ 
+-	WARN_ON(err);
++	WARN_ON(err && !free_list->pvr_dev->lost);
+ 
+ 	/* clang-format off */
+ 	list_for_each_safe(pos, n, &free_list->mem_block_list) {
+diff --git a/drivers/gpu/drm/imagination/pvr_hwrt.c b/drivers/gpu/drm/imagination/pvr_hwrt.c
+index 6057f8dd1..8ce6b54eb 100644
+--- a/drivers/gpu/drm/imagination/pvr_hwrt.c
++++ b/drivers/gpu/drm/imagination/pvr_hwrt.c
+@@ -505,8 +505,10 @@ pvr_hwrt_dataset_release(struct kref *ref_count)
+ 		container_of(ref_count, struct pvr_hwrt_dataset, ref_count);
+ 
+ 	for (int i = ARRAY_SIZE(hwrt->data) - 1; i >= 0; i--) {
+-		WARN_ON(pvr_fw_structure_cleanup(hwrt->pvr_dev, ROGUE_FWIF_CLEANUP_HWRTDATA,
+-						 hwrt->data[i].fw_obj, 0));
++		int err = pvr_fw_structure_cleanup(hwrt->pvr_dev, ROGUE_FWIF_CLEANUP_HWRTDATA,
++						   hwrt->data[i].fw_obj, 0);
++
++		WARN_ON(err && !hwrt->pvr_dev->lost);
+ 		hwrt_data_fini_fw_structure(hwrt, i);
+ 	}
+ 
+diff --git a/drivers/gpu/drm/imagination/pvr_vm_mips.c b/drivers/gpu/drm/imagination/pvr_vm_mips.c
+index 5847a1c92..4f1e1635d 100644
+--- a/drivers/gpu/drm/imagination/pvr_vm_mips.c
++++ b/drivers/gpu/drm/imagination/pvr_vm_mips.c
+@@ -228,10 +228,13 @@ pvr_vm_mips_unmap(struct pvr_device *pvr_dev, struct pvr_fw_object *fw_obj)
+ 			      ROGUE_MIPSFW_LOG2_PAGE_SIZE_4K;
+ 	const u32 end_pfn = (end & fw_dev->fw_heap_info.offset_mask) >>
+ 			    ROGUE_MIPSFW_LOG2_PAGE_SIZE_4K;
++	int err;
+ 
+ 	for (u32 pfn = start_pfn; pfn < end_pfn; pfn++)
+ 		WRITE_ONCE(mips_data->pt[pfn], 0);
+ 
+ 	pvr_mmu_flush_request_all(pvr_dev);
+-	WARN_ON(pvr_mmu_flush_exec(pvr_dev, true));
++	err = pvr_mmu_flush_exec(pvr_dev, true);
++	/* A lost device fails every flush with -EIO; nothing to warn about */
++	WARN_ON(err && !pvr_dev->lost);
+ }
+-- 
+2.56.1
+

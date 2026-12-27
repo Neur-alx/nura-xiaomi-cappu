@@ -270,7 +270,10 @@ package() {
 		org.gnome.SettingsDaemon.Smartcard.service \
 		org.gnome.SettingsDaemon.Wwan.service \
 		org.gnome.SettingsDaemon.PrintNotifications.service \
-		org.gnome.SettingsDaemon.UsbProtection.service; do
+		org.gnome.SettingsDaemon.UsbProtection.service \
+		evolution-source-registry.service \
+		evolution-addressbook-factory.service \
+		evolution-calendar-factory.service; do
 		ln -s /dev/null "$pkgdir/etc/systemd/user/$unit"
 	done
 	ln -s /dev/null "$pkgdir/etc/systemd/user/service.d/clampazzo.conf"

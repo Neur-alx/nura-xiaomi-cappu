@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ryan Brue <ryanbrue.dev@gmail.com>
+Date: Wed, 28 Oct 2026 16:35:34 -0500
+Subject: [PATCH 75/76] drm/imagination: power the GPU down in pvr_remove()
+ even when it is pinned
+
+Use pm_runtime_force_suspend() instead of pm_runtime_suspend() in
+pvr_remove(), manage runtime PM enable/disable explicitly in probe, and
+cancel the watchdog again before pvr_device_fini() in case a failed
+suspend re-armed it.
+
+Fixes: 727538a4bbff ("drm/imagination: Implement power management")
+Cc: stable@vger.kernel.org
+Signed-off-by: Ryan Brue <ryanbrue.dev@gmail.com>
+---
+ drivers/gpu/drm/imagination/pvr_drv.c | 14 ++++++++++++--
+ 1 file changed, 12 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/imagination/pvr_drv.c b/drivers/gpu/drm/imagination/pvr_drv.c
+index 45328edac..f9c64203c 100644
+--- a/drivers/gpu/drm/imagination/pvr_drv.c
++++ b/drivers/gpu/drm/imagination/pvr_drv.c
+@@ -1438,7 +1438,7 @@ pvr_probe(struct platform_device *plat_dev)
+ 	if (err)
+ 		goto err_context_fini;
+ 
+-	devm_pm_runtime_enable(&plat_dev->dev);
++	pm_runtime_enable(&plat_dev->dev);
+ 	pm_runtime_mark_last_busy(&plat_dev->dev);
+ 
+ 	pm_runtime_set_autosuspend_delay(&plat_dev->dev, 50);
+@@ -1463,6 +1463,8 @@ pvr_probe(struct platform_device *plat_dev)
+ 
+ err_watchdog_fini:
+ 	pvr_watchdog_fini(pvr_dev);
++	pm_runtime_dont_use_autosuspend(&plat_dev->dev);
++	pm_runtime_disable(&plat_dev->dev);
+ 
+ 	pvr_queue_device_fini(pvr_dev);
+ 
+@@ -1497,7 +1499,15 @@ static void pvr_remove(struct platform_device *plat_dev)
+ 	WARN_ON(!xa_empty(&pvr_dev->job_ids));
+ 	WARN_ON(!xa_empty(&pvr_dev->free_list_ids));
+ 
+-	pm_runtime_suspend(drm_dev->dev);
++	/*
++	 * Power down even if pinned. This also disables runtime PM, so no
++	 * runtime PM callback can touch the firmware after pvr_device_fini().
++	 */
++	if (pm_runtime_force_suspend(drm_dev->dev))
++		pm_runtime_disable(drm_dev->dev);
++	pm_runtime_dont_use_autosuspend(drm_dev->dev);
++	/* Stop the watchdog again in case a failed suspend re-armed it. */
++	pvr_watchdog_fini(pvr_dev);
+ 
+ 	xa_destroy(&pvr_dev->job_ids);
+ 	xa_destroy(&pvr_dev->free_list_ids);
+-- 
+2.56.1
+

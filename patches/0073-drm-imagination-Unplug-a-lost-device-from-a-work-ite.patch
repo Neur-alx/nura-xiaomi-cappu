@@ -1,0 +1,102 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ryan Brue <ryanbrue.dev@gmail.com>
+Date: Wed, 18 Nov 2026 23:03:33 -0600
+Subject: [PATCH 73/76] drm/imagination: Unplug a lost device from a work item
+
+pvr_device_lost() calls drm_dev_unplug(), which waits in
+synchronize_srcu() for every drm_dev_enter() section to end. The device
+is usually found lost inside an ioctl, which holds such a section
+itself, so the unplug waits on its own caller forever.
+
+Set pvr_dev->lost at once, as before, so that later calls fail with
+-EIO, and do the unplug from a work item. Guard drm_dev_unplug() so it
+is invoked at most once and cancel any pending lost_work in
+pvr_remove().
+
+Fixes: cc1aeedb98ad ("drm/imagination: Implement firmware infrastructure and META FW support")
+Signed-off-by: Ryan Brue <ryanbrue.dev@gmail.com>
+---
+ drivers/gpu/drm/imagination/pvr_device.h | 13 +++++++++++++
+ drivers/gpu/drm/imagination/pvr_drv.c    |  3 ++-
+ drivers/gpu/drm/imagination/pvr_power.c  | 16 ++++++++++++----
+ 3 files changed, 27 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/gpu/drm/imagination/pvr_device.h b/drivers/gpu/drm/imagination/pvr_device.h
+index 9d0859504..7bb633d3b 100644
+--- a/drivers/gpu/drm/imagination/pvr_device.h
++++ b/drivers/gpu/drm/imagination/pvr_device.h
+@@ -328,6 +328,19 @@ struct pvr_device {
+ 	 */
+ 	bool lost;
+ 
++	/**
++	 * @lost_work: Unplugs the DRM device once it has been lost.
++	 *
++	 * pvr_device_lost() can be called from inside a drm_dev_enter() section, and
++	 * drm_dev_unplug() waits for all of those to end.
++	 */
++	struct work_struct lost_work;
++
++	/**
++	 * @unplugged: Ensures drm_dev_unplug() is invoked at most once.
++	 */
++	bool unplugged;
++
+ 	/**
+ 	 * @reset_sem: Reset semaphore.
+ 	 *
+diff --git a/drivers/gpu/drm/imagination/pvr_drv.c b/drivers/gpu/drm/imagination/pvr_drv.c
+index 311556cb9..45328edac 100644
+--- a/drivers/gpu/drm/imagination/pvr_drv.c
++++ b/drivers/gpu/drm/imagination/pvr_drv.c
+@@ -1487,8 +1487,9 @@ static void pvr_remove(struct platform_device *plat_dev)
+ 	 * drm_dev_enter(). pvr_device_lost() may already have done it, and
+ 	 * drm_dev_unplug() is not idempotent.
+ 	 */
+-	if (!pvr_dev->lost)
++	if (!xchg(&pvr_dev->unplugged, true))
+ 		drm_dev_unplug(drm_dev);
++	cancel_work_sync(&pvr_dev->lost_work);
+ 
+ 	/* Let finished jobs be released. */
+ 	flush_workqueue(pvr_dev->sched_wq);
+diff --git a/drivers/gpu/drm/imagination/pvr_power.c b/drivers/gpu/drm/imagination/pvr_power.c
+index 190186f4d..cafbe6e68 100644
+--- a/drivers/gpu/drm/imagination/pvr_power.c
++++ b/drivers/gpu/drm/imagination/pvr_power.c
+@@ -35,13 +35,20 @@
+  *
+  * This will cause the DRM device to be unplugged.
+  */
++static void
++pvr_device_lost_work(struct work_struct *work)
++{
++	struct pvr_device *pvr_dev = container_of(work, struct pvr_device, lost_work);
++
++	if (!xchg(&pvr_dev->unplugged, true))
++		drm_dev_unplug(from_pvr_device(pvr_dev));
++}
++
+ void
+ pvr_device_lost(struct pvr_device *pvr_dev)
+ {
+-	if (!pvr_dev->lost) {
+-		pvr_dev->lost = true;
+-		drm_dev_unplug(from_pvr_device(pvr_dev));
+-	}
++	if (!xchg(&pvr_dev->lost, true))
++		schedule_work(&pvr_dev->lost_work);
+ }
+ 
+ static int
+@@ -293,6 +300,7 @@ int
+ pvr_watchdog_init(struct pvr_device *pvr_dev)
+ {
+ 	INIT_DELAYED_WORK(&pvr_dev->watchdog.work, pvr_watchdog_worker);
++	INIT_WORK(&pvr_dev->lost_work, pvr_device_lost_work);
+ 
+ 	return 0;
+ }
+-- 
+2.56.1
+

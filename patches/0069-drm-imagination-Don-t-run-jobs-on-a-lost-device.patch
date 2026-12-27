@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ryan Brue <ryanbrue.dev@gmail.com>
+Date: Mon, 23 Nov 2026 19:31:43 -0600
+Subject: [PATCH 69/76] drm/imagination: Don't run jobs on a lost device
+
+Once the device is lost, pvr_queue_run_job() still hands jobs to the
+firmware, and pvr_kccb_send_cmd_reserved_powered() warns about it
+(WARN_ON(pvr_dev->lost)). The window lasts until the DRM device is
+unplugged; the next patch moves that unplug to a work item, which widens
+it enough to hit with a GPU benchmark running.
+
+Fail the job with -EIO instead.
+---
+ drivers/gpu/drm/imagination/pvr_queue.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/drivers/gpu/drm/imagination/pvr_queue.c b/drivers/gpu/drm/imagination/pvr_queue.c
+index 8cc5644fa..d66a77a05 100644
+--- a/drivers/gpu/drm/imagination/pvr_queue.c
++++ b/drivers/gpu/drm/imagination/pvr_queue.c
+@@ -777,6 +777,13 @@ static struct dma_fence *pvr_queue_run_job(struct drm_sched_job *sched_job)
+ 		     job->ctx != job->paired_job->ctx)))
+ 		return ERR_PTR(-EINVAL);
+ 
++	/*
++	 * The device is unplugged from a work item once it is lost; don't
++	 * kick the firmware in the meantime.
++	 */
++	if (READ_ONCE(pvr_dev->lost))
++		return ERR_PTR(-EIO);
++
+ 	err = pvr_job_get_pm_ref(job);
+ 	if (WARN_ON(err))
+ 		return ERR_PTR(err);
+-- 
+2.56.1
+

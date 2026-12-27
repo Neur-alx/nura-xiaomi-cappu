@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ryan Brue <ryanbrue.dev@gmail.com>
+Date: Wed, 28 Oct 2026 16:36:02 -0500
+Subject: [PATCH 74/76] drm/imagination: re-arm the watchdog when a suspend
+ fails
+
+pvr_power_fw_disable() cancels the watchdog before asking the firmware
+to idle and power off. When disabling the firmware fails and the device
+is not lost, the firmware keeps running with nothing watching it.
+Re-arm the watchdog in the suspend callback.
+
+Fixes: 727538a4bbff ("drm/imagination: Implement power management")
+Cc: stable@vger.kernel.org
+Signed-off-by: Ryan Brue <ryanbrue.dev@gmail.com>
+---
+ drivers/gpu/drm/imagination/pvr_power.c | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/imagination/pvr_power.c b/drivers/gpu/drm/imagination/pvr_power.c
+index cafbe6e68..39fd0cd36 100644
+--- a/drivers/gpu/drm/imagination/pvr_power.c
++++ b/drivers/gpu/drm/imagination/pvr_power.c
+@@ -431,8 +431,15 @@ pvr_power_device_suspend(struct device *dev)
+ 
+ 	if (READ_ONCE(pvr_dev->fw_dev.initialised)) {
+ 		err = pvr_power_fw_disable(pvr_dev, false, true);
+-		if (err)
+-			return pvr_dev->lost ? 0 : err;
++		if (err) {
++			if (READ_ONCE(pvr_dev->lost))
++				return 0;
++
++			/* The firmware keeps running; keep watching it. */
++			queue_delayed_work(pvr_dev->sched_wq, &pvr_dev->watchdog.work,
++					   msecs_to_jiffies(WATCHDOG_TIME_MS));
++			return err;
++		}
+ 	}
+ 
+ 	return pvr_dev->device_data->pwr_ops->power_off(pvr_dev);
+-- 
+2.56.1
+

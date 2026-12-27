@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ryan Brue <ryanbrue.dev@gmail.com>
+Date: Wed, 28 Oct 2026 16:36:57 -0500
+Subject: [PATCH 71/76] drm/imagination: don't drop a PM reference
+ pvr_power_reset() did not take
+
+pvr_power_reset() warns if pvr_power_get_clear() fails, carries on with
+the reset, and then calls pvr_power_put() on both exits regardless. The
+get fails with -EACCES whenever runtime PM is disabled, which
+pm_runtime_force_suspend() does for the whole system-sleep transition
+and in pvr_remove(). A reset in that window, from a firmware request on
+the IRQ thread, then drops a reference someone else holds; during
+system sleep that is the one device_prepare() took, and the PM core
+reports a usage count underflow at device_complete().
+
+Only put the reference if the get succeeded.
+
+Fixes: 727538a4bbff ("drm/imagination: Implement power management")
+Cc: stable@vger.kernel.org
+Signed-off-by: Ryan Brue <ryanbrue.dev@gmail.com>
+---
+ drivers/gpu/drm/imagination/pvr_power.c | 9 ++++++---
+ 1 file changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/gpu/drm/imagination/pvr_power.c b/drivers/gpu/drm/imagination/pvr_power.c
+index 4c3a51626..190186f4d 100644
+--- a/drivers/gpu/drm/imagination/pvr_power.c
++++ b/drivers/gpu/drm/imagination/pvr_power.c
+@@ -541,13 +541,14 @@ int
+ pvr_power_reset(struct pvr_device *pvr_dev, bool hard_reset)
+ {
+ 	bool queues_disabled = false;
++	bool have_ref;
+ 	int err;
+ 
+ 	/*
+ 	 * Take a power reference during the reset. This should prevent any interference with the
+ 	 * power state during reset.
+ 	 */
+-	WARN_ON(pvr_power_get_clear(pvr_dev));
++	have_ref = !WARN_ON(pvr_power_get_clear(pvr_dev));
+ 
+ 	down_write(&pvr_dev->reset_sem);
+ 
+@@ -607,7 +608,8 @@ pvr_power_reset(struct pvr_device *pvr_dev, bool hard_reset)
+ 
+ 	up_write(&pvr_dev->reset_sem);
+ 
+-	pvr_power_put(pvr_dev);
++	if (have_ref)
++		pvr_power_put(pvr_dev);
+ 
+ 	return 0;
+ 
+@@ -623,7 +625,8 @@ pvr_power_reset(struct pvr_device *pvr_dev, bool hard_reset)
+ err_up_write:
+ 	up_write(&pvr_dev->reset_sem);
+ 
+-	pvr_power_put(pvr_dev);
++	if (have_ref)
++		pvr_power_put(pvr_dev);
+ 
+ 	return err;
+ }
+-- 
+2.56.1
+

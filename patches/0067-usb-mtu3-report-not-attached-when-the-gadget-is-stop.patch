@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ryan Brue <ryanbrue.dev@gmail.com>
+Date: Thu, 24 Dec 2026 01:27:53 -0600
+Subject: [PATCH 67/76] usb: mtu3: report not attached when the gadget is
+ stopped
+
+The gadget state only returns to "not attached" on a link interrupt. If the
+cable is pulled and that interrupt does not come, the state stays
+"configured" after a soft disconnect, and userspace takes a charger for a
+host. Set it when the gadget is stopped, as dwc3 and musb do.
+---
+ drivers/usb/mtu3/mtu3_gadget.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/usb/mtu3/mtu3_gadget.c b/drivers/usb/mtu3/mtu3_gadget.c
+index f224f2ee3..da57d7072 100644
+--- a/drivers/usb/mtu3/mtu3_gadget.c
++++ b/drivers/usb/mtu3/mtu3_gadget.c
+@@ -588,6 +588,7 @@ static int mtu3_gadget_stop(struct usb_gadget *g)
+ 
+ 	stop_activity(mtu);
+ 	mtu->gadget_driver = NULL;
++	usb_gadget_set_state(g, USB_STATE_NOTATTACHED);
+ 
+ 	if (mtu->ssusb->dr_mode == USB_DR_MODE_PERIPHERAL)
+ 		mtu3_stop(mtu);
+-- 
+2.56.1
+

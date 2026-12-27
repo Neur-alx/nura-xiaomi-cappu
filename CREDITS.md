@@ -11,11 +11,13 @@ This port builds on extensive upstream and community work. External contribution
   - `mtk-cpu-mtcmos` MT8176 support, `pmdomain` handover, `mediatek-drm` `DISP_SPLIT` / `UFO_LR`, dual-link `mtk_dsi`, Sharp `NT35523` panel driver (`patches/0008`–`0018`)
   - MT8176 audio (`mt8173-cappu`, `tfa989x`), camera stack (`phy-mtk-mipi-csi-mt8173`, `seninf-mt8173`, `camsv-mt8173`, `s5k3l8`, `s5k5e8`, `mt8173.dtsi`), `vpu`/`vcodec`/`mdp`/`videobuf2`, and runtime/PM/panel/sensor/USB/watchdog fixes (`patches/0049`–`0052`, `0057`)
   - `#54`–`#55` fixes (`patches/0059`–`0063`): `drm/mediatek` OVL top-byte plane alpha, premultiplied blending on MT8173, `1×1` minimum framebuffer size, `mtk-vcodec-dec` default visible compose rect, and `drm/imagination` CCCB fence reference under job lock
-- **Ryan Brue (`ryanabx`)** — [`ryanabx/linux` (`ryanabx/devices/amazon-suez`)](https://github.com/ryanabx/linux/tree/ryanabx/devices/amazon-suez)
+- **Ryan Brue (`ryanabx`)** — [`ryanabx/linux` (`ryanabx/devices/amazon-suez`)](https://github.com/ryanabx/linux/tree/ryanabx/devices/amazon-suez), [`ryanabx/pmaports`](https://github.com/ryanabx/pmaports)
   - MT8173/MT8176 pinctrl, USB `mtu3`, PSCI/CPU MTCMOS power sequencing (`patches/0004`–`0007`)
   - PowerVR `mfgtop`, firmware IRQ wait, queue lock, system-sleep PM, reset/close hardening (`patches/0020`–`0022`, `0031`, `0044`)
   - `fhctl` DDS mask, `mt6397` 32 kHz RTC clock, MT8176 SPM suspend-to-RAM (`patches/0026`, `0028`, `0032`)
   - `vcodec`/`mdp`, `mtu3` suspend, and `timer-mediatek` fixes (`patches/0045`–`0047`)
+  - `#59` fixes (`patches/0067`–`0076`): `mtu3` gadget stop state, `drm/imagination` `fdinfo` memory stats, lost-device/teardown/PM/watchdog hardening, `default_dusts_num_init`, and `timer-mediatek` stop-before-enable-irq
+  - Userspace tuning ideas: Evolution user service masks (`evolution-{source-registry,addressbook-factory,calendar-factory}.service`)
 - **Youngjoon Lee** — MT8173 `vcodec`/`mdp` fixes included in `patches/0045`
 - **Chen-Yu Tsai** — `timer-mediatek` `sched_clock` guard patch included in `patches/0047`
 - **Linaro Ltd.** — `s5k3m5.c` sensor driver template followed by `s5k3l8` and `s5k5e8` (`patches/0050`)
@@ -38,6 +40,8 @@ This port builds on extensive upstream and community work. External contribution
 - **Todd Chamberlain (`t-chamb`)** — [`t-chamb/mesa`](https://github.com/t-chamb/mesa) (`cappu-26.3`, `cappu-26.3.3`, `pvr-gx6250-pdsc-fixes`)
   - PowerVR GX6250 / PCO bringup, explicit multi-planar DRM format modifiers, SLC MCU store-through, triangle merging, translucent/early-fragment/alpha-to-coverage/ISP feedback fixes, UBO shared-register preloading, and transfer PBE / multi-pass submit fixes (`mesa-patches/cappu-26.3/0001`–`0023`, `0026`–`0027`; upstream `0024` is carried as `mesa-patches/0008`, `0003` is Android-only)
   - Staged Mesa `main` PDSC fixes in `mesa-patches/staging-main/` (`03d89a8`, `bc5cf04`, `c1c86c6`)
+- **Ryan Brue (`ryanabx`)** — [`ryanabx/pmaports`](https://github.com/ryanabx/pmaports) (`temp/mesa`)
+  - 20 PowerVR / PCO / Zink patches in `mesa-patches/ryanabx-26.3/` (`0004`, `0007`, `0009`–`0011`, `0015`, `0018`–`0021`, `0023`, `0025`–`0027`, `0029`, `0030`, `0032`, `0034`, `0039`, `0062`; `0015`, `0019`, `0023`, `0025`, `0030`, `0034`, `0039` rebased onto Mesa `26.3.2` + `cappu-26.3`)
 
 ### Authored for This Port (Alex Novak)
 
@@ -55,6 +59,8 @@ This port builds on extensive upstream and community work. External contribution
 - **Todd Chamberlain (`t-chamb`)** — [`t-chamb/mipad3-mainline`](https://github.com/t-chamb/mipad3-mainline) (`ubuntu/gst-plugins-good/patches/`)
   - `gst-patches/0003-v4l2-size-each-plane-s-memory-at-the-plane-size.patch` — size each multi-plane memory at `plane_size` to prevent out-of-bounds writes on `mtk-vcodec-enc` padding
   - `gst-patches/0004-v4l2videoenc-ask-for-the-stream-header-with-the-first-frame.patch` — use `V4L2_MPEG_VIDEO_HEADER_MODE_JOINED_WITH_1ST_FRAME` when supported so the first IDR frame is not dropped
+- **Ryan Brue (`ryanabx`)** — [`ryanabx/pmaports`](https://github.com/ryanabx/pmaports) (`temp/gst-plugins-good/0008`)
+  - `gst-patches/0005-v4l2transform-keep-colorimetry-and-chroma-site.patch` — keep YUV colorimetry and chroma-site metadata across `v4l2transform`
 
 ### Authored for This Port (Alex Novak)
 
