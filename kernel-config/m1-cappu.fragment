@@ -3,6 +3,7 @@
 # Must keep uncompressed Image below the 28 MiB (0x1c00000) LK limit.
 
 # Disable debug info and initially disable modules (re-enabled later in fragment)
+# CONFIG_LOCALVERSION_AUTO is not set
 # CONFIG_MODULES is not set
 # CONFIG_DEBUG_INFO is not set
 CONFIG_DEBUG_INFO_NONE=y

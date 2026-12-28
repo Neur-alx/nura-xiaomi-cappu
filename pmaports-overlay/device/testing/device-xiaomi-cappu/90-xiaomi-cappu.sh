@@ -1,4 +1,3 @@
-export LD_PRELOAD=/usr/lib/libpowervr-bigstack.so
 export PVR_I_WANT_A_BROKEN_VULKAN_DRIVER=1
 export WLR_RENDERER=gles2
 export WLR_RENDER_DRM_DEVICE=/dev/dri/renderD128
