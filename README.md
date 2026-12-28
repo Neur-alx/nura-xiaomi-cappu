@@ -19,7 +19,7 @@ Mainline Linux (`v7.4-rc7`) port, native open-source **PowerVR Rogue GX6250 Vulk
 | CPU / Thermal / `uclamp` | Working | 6-core SMP (`1.70 / 2.11 GHz`), `200 ms` thermal tuning, `uclamp` UI floor, `lz4` `zram` |
 | Display & IOMMU | Working | Sharp `NT35523` dual-DSI (`1536×2048`), M4U IOMMU, `LP8556` backlight, `TPS65132` bias |
 | GPU (PowerVR / Zink) | Working | Native PowerVR GX6250 Vulkan 1.2 + Zink (`gles2`), LLVM-free Gallium, `phoc-opaque`, DRM `fdinfo` |
-| HW Video | Working | Zero-copy DMABuf H.264/VP8/VP9 decode (`1080p30`) & H.264/VP8 encode; Clapper/Pipeline fix |
+| HW Video | Working | Zero-copy DMABuf H.264/VP8/VP9 decode (`1080p30`) & H.264/VP8 encode; Clapper default |
 | Deep Sleep (`mem`) | Working | SPM suspend-to-RAM (`~0.13 %/h`); power key, RTC, Hall lid & keypad wake |
 | Audio | Working | `RT5659` + dual `TFA9891` (DSP-bypass, safe `−12 dB` cap), headset jack & mic |
 | Dual Camera & AF | Working | Front `s5k5e8` (`5 MP`) & rear `s5k3l8` (`13 MP`), `DW9763` VCM, `libcamera` SoftISP & contrast AF |
@@ -28,7 +28,7 @@ Mainline Linux (`v7.4-rc7`) port, native open-source **PowerVR Rogue GX6250 Vulk
 | Power / Input / Sensors | Working | `MT6397` RTC/poweroff, `BQ24297` charger, `BQ27520` gauge, `FT5x46` touch, IMU/ALS & status LED |
 | Recovery (TWRP) | Working | Dual-mode Android/Linux TWRP `r5` (`ext4`/`ext2`, `zstd`, USB SSH, 1-click return to Android) |
 
-## Benchmarks (`v1.0-beta6`)
+## Benchmarks (`v1.0-rc1` / `#59` Base)
 
 | Benchmark | Result |
 | :--- | :--- |
@@ -40,13 +40,13 @@ Mainline Linux (`v7.4-rc7`) port, native open-source **PowerVR Rogue GX6250 Vulk
 
 ## Quick Install
 
-Recommended recovery: dual-mode **[`twrp-3.7.0_11-0-cappu-r5`](https://github.com/Neur-alx/android_twrp_xiaomi_cappu/releases/tag/twrp-3.7.0_11-0-cappu-r5)**. Latest release: **[`v1.0-beta6`](https://github.com/Neur-alx/nura-xiaomi-cappu/releases/tag/v1.0-beta6)**.
+Recommended recovery: dual-mode **[`twrp-3.7.0_11-0-cappu-r5`](https://github.com/Neur-alx/android_twrp_xiaomi_cappu/releases/tag/twrp-3.7.0_11-0-cappu-r5)**. Latest release: **[`v1.0-rc1`](https://github.com/Neur-alx/nura-xiaomi-cappu/releases/tag/v1.0-rc1)**.
 
 1. Flash dual-mode TWRP `r5+` (minimum `r4` for `zstd` + `sgdisk`) and boot into recovery.
 2. Flash via `adb sideload`, USB-OTG, or `/tmp` (`adb push <zip> /tmp/nura-install.zip`) — **do NOT install from Internal Storage**.
 3. Reboot to system (root auto-resizes to ~54 GiB). Default user: **`user`** / PIN **`123456`** (change with `passwd`).
 
-- **Debloated tablet image:** No phone/SMS/eSIM apps, unused background services masked, Epiphany & Showtime, auto-rotation enabled.
+- **Debloated tablet image:** No phone/SMS/eSIM apps; `Clapper` as default video player; `Contacts`/`Calendar` removed alongside masked Evolution services; GNOME Software prefers native Alpine APKs with safe Flatpak fallback (`llvmpipe`); auto-rotation enabled.
 - **Update safety:** `20` packages pinned in `/etc/apk/world` with `deviceinfo_flash_kernel_on_update="false"`.
 - **Return to Android:** Boot TWRP, run `Wipe -> Format Data -> yes`, then flash or restore Android.
 

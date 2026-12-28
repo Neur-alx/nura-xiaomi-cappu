@@ -1,0 +1,26 @@
+[Default Applications]
+video/mp4=com.github.rafostar.Clapper.desktop
+video/webm=com.github.rafostar.Clapper.desktop
+video/x-matroska=com.github.rafostar.Clapper.desktop
+video/ogg=com.github.rafostar.Clapper.desktop
+video/quicktime=com.github.rafostar.Clapper.desktop
+video/x-msvideo=com.github.rafostar.Clapper.desktop
+video/mpeg=com.github.rafostar.Clapper.desktop
+video/3gpp=com.github.rafostar.Clapper.desktop
+video/3gpp2=com.github.rafostar.Clapper.desktop
+video/3gp=com.github.rafostar.Clapper.desktop
+video/mp2t=com.github.rafostar.Clapper.desktop
+video/x-m4v=com.github.rafostar.Clapper.desktop
+video/x-flv=com.github.rafostar.Clapper.desktop
+video/x-ms-wmv=com.github.rafostar.Clapper.desktop
+video/x-ms-asf=com.github.rafostar.Clapper.desktop
+video/x-avi=com.github.rafostar.Clapper.desktop
+video/divx=com.github.rafostar.Clapper.desktop
+video/mp4v-es=com.github.rafostar.Clapper.desktop
+video/x-ogm+ogg=com.github.rafostar.Clapper.desktop
+video/x-theora=com.github.rafostar.Clapper.desktop
+video/x-theora+ogg=com.github.rafostar.Clapper.desktop
+application/x-matroska=com.github.rafostar.Clapper.desktop
+application/mxf=com.github.rafostar.Clapper.desktop
+application/vnd.rn-realmedia=com.github.rafostar.Clapper.desktop
+application/vnd.rn-realmedia-vbr=com.github.rafostar.Clapper.desktop
