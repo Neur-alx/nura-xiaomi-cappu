@@ -68,7 +68,7 @@ See [CREDITS.md](CREDITS.md) for full per-subsystem attribution.
 - **Todd Chamberlain (`t-chamb`)** — MT8176/`cappu` bringup, dual-DSI/panel, audio, camera stack, Mesa `cappu-26.3/`, `phoc-opaque`, GStreamer HW encode.
 - **Ryan Brue (`ryanabx`)** — MT8173/MT8176 power/SPM deep sleep, PowerVR kernel hardening & `fdinfo`, Mesa `ryanabx-26.3/`, GStreamer colorimetry fix, USB/timer fixes.
 - **Icenowy Zheng & Frank Bouwer** — Upstream Mesa PowerVR fixes (WSI, subpass barriers, 2D view of 3D image).
-- **Alex Novak (`Neur-alx`)** — Port maintenance (`#52`–`#60`), PowerVR/Zink/GStreamer `MT21C` & `libcamera` AF/`DebayerEGL` work, single-pass YUV lowering, async-submit depth cap, `vb2_dc` `dma_resv` sync, thermal/`uclamp`/Clapper fixes, update safety, packaging overlay & dual-mode TWRP.
+- **Alex (`Neur-alx`)** — Port maintenance (`#52`–`#60`), PowerVR/Zink/GStreamer `MT21C` & `libcamera` AF/`DebayerEGL` work, single-pass YUV lowering, async-submit depth cap, `vb2_dc` `dma_resv` sync, thermal/`uclamp`/Clapper fixes, update safety, packaging overlay & dual-mode TWRP.
 - **Upstream projects** — Linux mainline, Mesa, GStreamer, `libcamera`, `wlroots`/Phosh, postmarketOS/Nura, TWRP.
 
 ## License
