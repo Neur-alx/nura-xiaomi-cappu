@@ -1,0 +1,244 @@
+From: Alex Novak <alx.linux.dev@gmail.com>
+Subject: [PATCH] st/mesa: lower multi-plane YUV EGLImages for GL_TEXTURE_2D
+
+Under Zink/PowerVR, planar YUV DMA-BUF formats (YU12/YV12/NV12/NV21) have no
+native sampler_ycbcr_conversion format entries. Callers requesting
+texture-target=2D (e.g. ClapperGtk.Video / GTK4) bind those EGLImages via
+DirectDmabuf to GL_TEXTURE_2D, which previously bypassed
+st_get_external_sampler_key() (only checked ExternalSamplersUsed) and sampled
+only plane 0 as PIPE_FORMAT_R8_UNORM (Y, 0, 0).
+
+Track ctx->Shared->HasYuvPlaneViews so non-YUV contexts pay zero overhead, and
+extend st_get_yuv_plane_samplers() across st_program.h, st_atom_shader.c,
+st_context.c, st_atom_texture.c, and st_atom_sampler.c to run the existing
+single-pass NIR YUV->RGB lowering (including BT.601/BT.709/BT.2020 and
+yuv_full_range) on GL_TEXTURE_2D EGLImages. Also reset yuv_full_range on
+rebind in st_cb_eglimage.c, guard NULL texture/view pointers, and create extra
+plane sampler vars with GLSL_SAMPLER_DIM_2D in st_nir_lower_tex_src_plane.c to
+match nir_lower_tex.c sample_plane().
+
+diff --git a/src/mesa/main/mtypes.h b/src/mesa/main/mtypes.h
+index d856363..2a8b246 100644
+--- a/src/mesa/main/mtypes.h
++++ b/src/mesa/main/mtypes.h
+@@ -2528,6 +2528,12 @@ struct gl_shared_state
+     */
+    bool HasExternallySharedImages;
+ 
++   /**
++    * Whether at least one texture in this share group requires multi-plane
++    * or shader-lowered YUV sampling (including GL_TEXTURE_2D EGLImages).
++    */
++   bool HasYuvPlaneViews;
++
+    /** MESA_map_buffer_client_pointer */
+    struct pipe_clientptr_heap *ClientPointerHeap;
+ 
+diff --git a/src/mesa/state_tracker/st_atom_sampler.c b/src/mesa/state_tracker/st_atom_sampler.c
+index ad4417c..42c4678 100644
+--- a/src/mesa/state_tracker/st_atom_sampler.c
++++ b/src/mesa/state_tracker/st_atom_sampler.c
+@@ -221,7 +221,7 @@ update_shader_samplers(struct st_context *st,
+    struct gl_context *ctx = st->ctx;
+    GLbitfield samplers_used = prog->SamplersUsed;
+    GLbitfield free_slots = ~prog->SamplersUsed;
+-   GLbitfield external_samplers_used = prog->ExternalSamplersUsed;
++   GLbitfield external_samplers_used = st_get_yuv_plane_samplers(ctx, prog);
+    unsigned num_samplers;
+    struct pipe_sampler_state local_samplers[PIPE_MAX_SAMPLERS];
+    const struct pipe_sampler_state *states[PIPE_MAX_SAMPLERS];
+diff --git a/src/mesa/state_tracker/st_atom_shader.c b/src/mesa/state_tracker/st_atom_shader.c
+index 8d1e7ce..f58a2cc 100644
+--- a/src/mesa/state_tracker/st_atom_shader.c
++++ b/src/mesa/state_tracker/st_atom_shader.c
+@@ -184,6 +184,7 @@ st_update_fp( struct st_context *st )
+    if (st->shader_has_one_variant[MESA_SHADER_FRAGMENT] &&
+        !fp->ati_fs && /* ATI_fragment_shader always has multiple variants */
+        !fp->ExternalSamplersUsed && /* external samplers need variants */
++       !(st->ctx->Shared->HasYuvPlaneViews && fp->SamplersUsed) &&
+        !(!fp->shader_program && fp->ShadowSamplers)) {
+       shader = fp->variants->driver_shader;
+    } else {
+diff --git a/src/mesa/state_tracker/st_atom_texture.c b/src/mesa/state_tracker/st_atom_texture.c
+index b9b7edc..5b13d75 100644
+--- a/src/mesa/state_tracker/st_atom_texture.c
++++ b/src/mesa/state_tracker/st_atom_texture.c
+@@ -115,7 +115,7 @@ st_get_sampler_views(struct st_context *st,
+    GLbitfield samplers_used = prog->SamplersUsed;
+    GLbitfield texel_fetch_samplers = prog->info.textures_used_by_txf[0];
+    GLbitfield free_slots = ~prog->SamplersUsed;
+-   GLbitfield external_samplers_used = prog->ExternalSamplersUsed;
++   GLbitfield external_samplers_used = st_get_yuv_plane_samplers(st->ctx, prog);
+    *extra_sampler_views = 0;
+ 
+    if (samplers_used == 0x0 && old_max == 0)
+@@ -183,16 +183,13 @@ st_get_sampler_views(struct st_context *st,
+             st_get_texture_object(st->ctx, prog, unit);
+       struct pipe_sampler_view tmpl;
+ 
+-      if (!stObj)
++      if (!stObj || !stObj->pt || !stObj->needs_yuv_plane_views ||
++          !sampler_views[unit])
+          continue;
+ 
+       /* use original view as template: */
+       tmpl = *sampler_views[unit];
+ 
+-      /* if no extra YUV plane views are needed, skip */
+-      if (!stObj->needs_yuv_plane_views)
+-         continue;
+-
+       switch (st_get_view_format(stObj)) {
+       case PIPE_FORMAT_NV16:
+          if (stObj->pt->format == PIPE_FORMAT_R8_G8B8_422_UNORM)
+diff --git a/src/mesa/state_tracker/st_cb_eglimage.c b/src/mesa/state_tracker/st_cb_eglimage.c
+index af21df1..135c842 100644
+--- a/src/mesa/state_tracker/st_cb_eglimage.c
++++ b/src/mesa/state_tracker/st_cb_eglimage.c
+@@ -673,6 +673,8 @@ st_bind_egl_image(struct gl_context *ctx,
+     */
+    texObj->needs_yuv_plane_views =
+       st_needs_yuv_plane_views(st->screen, stimg->format, texObj->pt);
++   if (texObj->needs_yuv_plane_views)
++      ctx->Shared->HasYuvPlaneViews = true;
+ 
+    switch (stimg->yuv_color_space) {
+    case __DRI_YUV_COLOR_SPACE_ITU_REC709:
+@@ -686,8 +688,7 @@ st_bind_egl_image(struct gl_context *ctx,
+       break;
+    }
+ 
+-   if (stimg->yuv_range == __DRI_YUV_FULL_RANGE)
+-      texObj->yuv_full_range = true;
++   texObj->yuv_full_range = (stimg->yuv_range == __DRI_YUV_FULL_RANGE);
+ 
+    texObj->CompressionRate = stimg->texture->compression_rate;
+ 
+diff --git a/src/mesa/state_tracker/st_cb_texture.c b/src/mesa/state_tracker/st_cb_texture.c
+index 4de6c11..a03fd5f 100644
+--- a/src/mesa/state_tracker/st_cb_texture.c
++++ b/src/mesa/state_tracker/st_cb_texture.c
+@@ -3362,6 +3362,8 @@ st_finalize_texture(struct gl_context *ctx,
+       tObj->needs_yuv_plane_views =
+          st_needs_yuv_plane_views(st->screen, st_get_view_format(tObj),
+                                   tObj->pt);
++      if (tObj->needs_yuv_plane_views)
++         st->ctx->Shared->HasYuvPlaneViews = true;
+    }
+ 
+    /* Pull in any images not in the object's texture:
+@@ -3732,6 +3734,8 @@ st_TextureView(struct gl_context *ctx,
+    tex->needs_yuv_plane_views = tex->pt &&
+       st_needs_yuv_plane_views(st_context(ctx)->screen, tex->surface_format,
+                                tex->pt);
++   if (tex->needs_yuv_plane_views)
++      ctx->Shared->HasYuvPlaneViews = true;
+ 
+    tex->lastLevel = numLevels - 1;
+ 
+diff --git a/src/mesa/state_tracker/st_context.c b/src/mesa/state_tracker/st_context.c
+index bd0ea29..09154ce 100644
+--- a/src/mesa/state_tracker/st_context.c
++++ b/src/mesa/state_tracker/st_context.c
+@@ -166,6 +166,7 @@ st_invalidate_state(struct gl_context *ctx)
+          struct gl_program *fp = ctx->FragmentProgram._Current;
+ 
+          if (fp->ExternalSamplersUsed || fp->ati_fs ||
++            (ctx->Shared->HasYuvPlaneViews && fp->SamplersUsed) ||
+             (!fp->shader_program && fp->ShadowSamplers))
+             ST_SET_STATE(ctx->NewDriverState, ST_NEW_FS_STATE);
+       }
+diff --git a/src/mesa/state_tracker/st_manager.c b/src/mesa/state_tracker/st_manager.c
+index 2841b78..0ddaf08 100644
+--- a/src/mesa/state_tracker/st_manager.c
++++ b/src/mesa/state_tracker/st_manager.c
+@@ -898,6 +898,8 @@ st_context_teximage(struct st_context *st, GLenum target,
+     */
+    texObj->needs_yuv_plane_views = tex &&
+       st_needs_yuv_plane_views(st->screen, pipe_format, tex);
++   if (texObj->needs_yuv_plane_views)
++      ctx->Shared->HasYuvPlaneViews = true;
+ 
+    texObj->needs_validation = true;
+ 
+diff --git a/src/mesa/state_tracker/st_nir_lower_tex_src_plane.c b/src/mesa/state_tracker/st_nir_lower_tex_src_plane.c
+index a4b8257..045fb16 100644
+--- a/src/mesa/state_tracker/st_nir_lower_tex_src_plane.c
++++ b/src/mesa/state_tracker/st_nir_lower_tex_src_plane.c
+@@ -60,15 +60,16 @@ static void
+ add_sampler(lower_tex_src_state *state, unsigned orig_binding,
+             unsigned new_binding, const char *ext)
+ {
+-   const struct glsl_type *samplerExternalOES =
+-      glsl_sampler_type(GLSL_SAMPLER_DIM_EXTERNAL, false, false, GLSL_TYPE_FLOAT);
++   const struct glsl_type *sampler2D =
++      glsl_sampler_type(GLSL_SAMPLER_DIM_2D, false, false, GLSL_TYPE_FLOAT);
+    nir_variable *new_sampler, *orig_sampler =
+          find_sampler(state, orig_binding);
+    char *name;
+ 
+-   UNUSED int r = asprintf(&name, "%s:%s", orig_sampler->name, ext);
++   UNUSED int r = asprintf(&name, "%s:%s",
++                           orig_sampler ? orig_sampler->name : "yuv", ext);
+    new_sampler = nir_variable_create(state->shader, nir_var_uniform,
+-                             samplerExternalOES, name);
++                             sampler2D, name);
+    free(name);
+ 
+    new_sampler->data.binding = new_binding;
+diff --git a/src/mesa/state_tracker/st_program.h b/src/mesa/state_tracker/st_program.h
+index bca0bdc..6f5beb0 100644
+--- a/src/mesa/state_tracker/st_program.h
++++ b/src/mesa/state_tracker/st_program.h
+@@ -71,7 +71,7 @@ struct st_external_sampler_key
+ static inline struct st_external_sampler_key
+ st_get_external_sampler_key(struct st_context *st, struct gl_program *prog)
+ {
+-   unsigned mask = prog->ExternalSamplersUsed;
++   unsigned mask = st_get_yuv_plane_samplers(st->ctx, prog);
+    struct st_external_sampler_key key;
+ 
+    memset(&key, 0, sizeof(key));
+@@ -86,7 +86,7 @@ st_get_external_sampler_key(struct st_context *st, struct gl_program *prog)
+       enum pipe_format format = st_get_view_format(stObj);
+ 
+       /* if no extra YUV plane views are needed, there's nothing to lower */
+-      if (!stObj->needs_yuv_plane_views)
++      if (!stObj || !stObj->pt || !stObj->needs_yuv_plane_views)
+          continue;
+ 
+       switch (format) {
+diff --git a/src/mesa/state_tracker/st_texture.h b/src/mesa/state_tracker/st_texture.h
+index 4d9729b..a0f0c56 100644
+--- a/src/mesa/state_tracker/st_texture.h
++++ b/src/mesa/state_tracker/st_texture.h
+@@ -140,6 +140,29 @@ st_needs_yuv_plane_views(struct pipe_screen *screen,
+           screen->caps.needs_split_planar_samplers;
+ }
+ 
++static inline GLbitfield
++st_get_yuv_plane_samplers(const struct gl_context *ctx,
++                          const struct gl_program *prog)
++{
++   GLbitfield mask = prog->ExternalSamplersUsed;
++
++   if (unlikely(ctx->Shared->HasYuvPlaneViews)) {
++      GLbitfield check = prog->SamplersUsed & ~mask;
++      while (check) {
++         unsigned unit = u_bit_scan(&check);
++         const GLuint texUnit = prog->SamplerUnits[unit];
++         const struct gl_texture_object *stObj =
++            ctx->Texture.Unit[texUnit]._Current;
++         if (stObj && stObj->pt && stObj->needs_yuv_plane_views &&
++             stObj->Target == GL_TEXTURE_2D &&
++             !(prog->info.textures_used_by_txf[0] & BITFIELD_BIT(unit)))
++            mask |= BITFIELD_BIT(unit);
++      }
++   }
++
++   return mask;
++}
++
+ 
+ extern struct pipe_resource *
+ st_texture_create(struct st_context *st,

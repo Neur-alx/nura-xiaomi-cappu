@@ -1,0 +1,151 @@
+From: Alex Novak <alx.linux.dev@gmail.com>
+Subject: [PATCH] pvr: cap async submit in-flight depth per queue
+
+When PVR_ASYNC_SUBMIT is enabled, pvr_chain_last_submits_syncs() hands
+each submission to the kernel chained to the previous one without
+waiting on the CPU. Under sustained high-frame-rate producers (e.g.
+1080p60 video decoding), fast submissions can accumulate an unbounded
+backlog of pending GPU fences and buffers.
+
+Track the merged fence of each chained submission in a per-queue ring
+buffer (PVR_ASYNC_SUBMIT_MAX_DEPTH = 4) and wait for the oldest entry
+once the configured depth is reached. Add the PVR_ASYNC_SUBMIT_DEPTH
+numeric option (default 1, clamped to 0..4); PVR_ASYNC_SUBMIT=0 still
+forces synchronous submission.
+
+# SPDX-License-Identifier: MIT
+---
+diff --git a/src/imagination/vulkan/pvr_arch_queue.c b/src/imagination/vulkan/pvr_arch_queue.c
+index 4858fe0..ec1a853 100644
+--- a/src/imagination/vulkan/pvr_arch_queue.c
++++ b/src/imagination/vulkan/pvr_arch_queue.c
+@@ -217,6 +217,11 @@ static void pvr_queue_finish(struct pvr_queue *queue)
+          vk_sync_destroy(&queue->device->vk, queue->last_job_signal_sync[i]);
+    }
+ 
++   for (uint32_t i = 0; i < ARRAY_SIZE(queue->async_in_flight); i++) {
++      if (queue->async_in_flight[i])
++         vk_sync_destroy(&queue->device->vk, queue->async_in_flight[i]);
++   }
++
+    pvr_arch_render_ctx_destroy(queue->gfx_ctx);
+    pvr_arch_compute_ctx_destroy(queue->query_ctx);
+    pvr_arch_compute_ctx_destroy(queue->compute_ctx);
+@@ -944,6 +949,15 @@ static VkResult pvr_clear_last_submits_syncs(struct pvr_queue *queue)
+       }
+    }
+ 
++   for (uint32_t i = 0; i < ARRAY_SIZE(queue->async_in_flight); i++) {
++      if (queue->async_in_flight[i]) {
++         vk_sync_destroy(&queue->device->vk, queue->async_in_flight[i]);
++         queue->async_in_flight[i] = NULL;
++      }
++   }
++   queue->async_in_flight_head = 0;
++   queue->async_in_flight_count = 0;
++
+    return VK_SUCCESS;
+ }
+ 
+@@ -959,7 +973,8 @@ static VkResult pvr_clear_last_submits_syncs(struct pvr_queue *queue)
+  * new submission waits for, and that the new submission's own signals wait for
+  * when it has no job of a type.
+  */
+-static VkResult pvr_chain_last_submits_syncs(struct pvr_queue *queue)
++static VkResult pvr_chain_last_submits_syncs(struct pvr_queue *queue,
++                                             uint32_t max_in_flight)
+ {
+    struct vk_sync *chained[PVR_JOB_TYPE_MAX * 2] = { NULL };
+    struct vk_sync_wait waits[PVR_JOB_TYPE_MAX * 2];
+@@ -991,6 +1006,27 @@ static VkResult pvr_chain_last_submits_syncs(struct pvr_queue *queue)
+    if (!wait_count)
+       return VK_SUCCESS;
+ 
++   /* Cap the number of chained submissions in flight so fast CPU producers
++    * cannot build unbounded fence/buffer backlogs on the GPU queue.
++    */
++   while (queue->async_in_flight_count >= max_in_flight) {
++      struct vk_sync *oldest =
++         queue->async_in_flight[queue->async_in_flight_head];
++      queue->async_in_flight[queue->async_in_flight_head] = NULL;
++      queue->async_in_flight_head =
++         (queue->async_in_flight_head + 1) % PVR_ASYNC_SUBMIT_MAX_DEPTH;
++      queue->async_in_flight_count--;
++
++      result = vk_sync_wait(&device->vk,
++                            oldest,
++                            0UL,
++                            VK_SYNC_WAIT_COMPLETE,
++                            UINT64_MAX);
++      vk_sync_destroy(&device->vk, oldest);
++      if (result != VK_SUCCESS)
++         return vk_error(queue, result);
++   }
++
+    result = vk_sync_create(&device->vk,
+                            &device->pdevice->ws->syncobj_type,
+                            0U,
+@@ -1035,7 +1071,11 @@ static VkResult pvr_chain_last_submits_syncs(struct pvr_queue *queue)
+          goto err_wait_instead;
+    }
+ 
+-   vk_sync_destroy(&device->vk, merged);
++   const uint32_t tail =
++      (queue->async_in_flight_head + queue->async_in_flight_count) %
++      PVR_ASYNC_SUBMIT_MAX_DEPTH;
++   queue->async_in_flight[tail] = merged;
++   queue->async_in_flight_count++;
+ 
+    for (uint32_t i = 0; i < PVR_JOB_TYPE_MAX; i++) {
+       if (queue->next_job_wait_sync[i])
+@@ -1200,16 +1240,24 @@ err_free_waits:
+  * turned out to be the display controller, not this.
+  */
+ DEBUG_GET_ONCE_BOOL_OPTION(pvr_async_submit, "PVR_ASYNC_SUBMIT", true)
++DEBUG_GET_ONCE_NUM_OPTION(pvr_async_submit_depth, "PVR_ASYNC_SUBMIT_DEPTH", 1)
+ 
+ static VkResult pvr_driver_queue_submit(struct vk_queue *queue,
+                                         struct vk_queue_submit *submit)
+ {
+    struct pvr_queue *driver_queue = container_of(queue, struct pvr_queue, vk);
+    struct pvr_device *device = driver_queue->device;
++   const int64_t async_depth =
++      debug_get_option_pvr_async_submit()
++         ? CLAMP(debug_get_option_pvr_async_submit_depth(),
++                 0,
++                 PVR_ASYNC_SUBMIT_MAX_DEPTH)
++         : 0;
+    VkResult result;
+ 
+-   if (debug_get_option_pvr_async_submit())
+-      result = pvr_chain_last_submits_syncs(driver_queue);
++   if (async_depth > 0)
++      result =
++         pvr_chain_last_submits_syncs(driver_queue, (uint32_t)async_depth);
+    else
+       result = pvr_clear_last_submits_syncs(driver_queue);
+    if (result != VK_SUCCESS)
+diff --git a/src/imagination/vulkan/pvr_queue.h b/src/imagination/vulkan/pvr_queue.h
+index ee6f763..d23fe44 100644
+--- a/src/imagination/vulkan/pvr_queue.h
++++ b/src/imagination/vulkan/pvr_queue.h
+@@ -26,6 +26,8 @@ struct pvr_render_ctx;
+ struct pvr_compute_ctx;
+ struct pvr_transfer_ctx;
+ 
++#define PVR_ASYNC_SUBMIT_MAX_DEPTH 4
++
+ struct pvr_queue {
+    struct vk_queue vk;
+ 
+@@ -38,6 +40,10 @@ struct pvr_queue {
+ 
+    struct vk_sync *last_job_signal_sync[PVR_JOB_TYPE_MAX];
+    struct vk_sync *next_job_wait_sync[PVR_JOB_TYPE_MAX];
++
++   struct vk_sync *async_in_flight[PVR_ASYNC_SUBMIT_MAX_DEPTH];
++   uint32_t async_in_flight_head;
++   uint32_t async_in_flight_count;
+ };
+ 
+ VK_DEFINE_HANDLE_CASTS(pvr_queue, vk.base, VkQueue, VK_OBJECT_TYPE_QUEUE)
