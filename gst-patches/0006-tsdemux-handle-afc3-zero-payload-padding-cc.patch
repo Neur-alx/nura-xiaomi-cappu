@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alex Novak <alx.linux.dev@gmail.com>
+Date: Sat, 2 Jan 2027 00:20:00 +0100
+Subject: [PATCH] tsdemux: Handle afc=3 zero-payload padding continuity counter
+
+YouTube HLS MPEG-TS segments end with padding packets carrying
+adaptation_field_control=3 (0x30), adaptation_field_length=183 (zero
+payload bytes), and an incrementing continuity_counter up to 15 so the
+next segment starts at cc=0.
+
+mpegts_packetizer_parse_adaptation_field_control() previously cleared
+the payload flag (0x10) on length==183 packets, setting packet->payload
+to NULL and preventing gst_ts_demux_push() from seeing their CC. At
+every segment boundary this triggered a false CONTINUITY: Mismatch
+warning and dropped the first PES packet (including SPS/PPS + IDR).
+
+Keep the payload flag intact in scram_afc_cc when afc=3 and length=183
+while still setting packet->payload to NULL (no bytes to queue or parse
+as PSI/PES). In gst_ts_demux_push(), advance stream->continuity_counter
+for zero-payload packets only when CC steps forward by 1 mod 16, so
+both incrementing (YouTube HLS) and non-incrementing payloaders work
+while real packet-loss gaps continue to trigger mismatch warnings.
+
+Signed-off-by: Alex Novak <alx.linux.dev@gmail.com>
+---
+diff --git a/gst/mpegtsdemux/mpegtspacketizer.c b/gst/mpegtsdemux/mpegtspacketizer.c
+index 3a4c8cd..be8e88b 100644
+--- a/gst/mpegtsdemux/mpegtspacketizer.c
++++ b/gst/mpegtsdemux/mpegtspacketizer.c
+@@ -367,11 +367,12 @@ mpegts_packetizer_parse_adaptation_field_control (MpegTSPacketizer2 *
+      * contains an adaptation field and payload data.
+      * Some payloaders always set the flag for payload data, even if the
+      * adaptation field length is 183. This just means a zero length
+-     * payload so we clear the payload flag here and continue.
++     * payload so we keep the payload flag intact (so callers can track
++     * continuity counters for muxers such as YouTube HLS that increment CC
++     * on these packets) and let parse_packet set packet->payload to NULL.
+      */
+-    GST_DEBUG ("PID 0x%04x afc == 0x%02x and length %d == 183 (ignored)",
++    GST_DEBUG ("PID 0x%04x afc == 0x%02x and length %d == 183 (zero payload)",
+         packet->pid, packet->scram_afc_cc & 0x30, length);
+-    packet->scram_afc_cc &= ~0x10;
+   } else if (length > 182) {
+     GST_WARNING ("PID 0x%04x afc == 0x%02x and length %d > 182",
+         packet->pid, packet->scram_afc_cc & 0x30, length);
+@@ -512,7 +513,8 @@ mpegts_packetizer_parse_packet (MpegTSPacketizer2 * packetizer,
+       return FALSE;
+   }
+ 
+-  if (FLAGS_HAS_PAYLOAD (packet->scram_afc_cc))
++  if (FLAGS_HAS_PAYLOAD (packet->scram_afc_cc)
++      && packet->data < packet->data_end)
+     packet->payload = packet->data;
+   else
+     packet->payload = NULL;
+diff --git a/gst/mpegtsdemux/tsdemux.c b/gst/mpegtsdemux/tsdemux.c
+index 5d6ba46..b62d55b 100644
+--- a/gst/mpegtsdemux/tsdemux.c
++++ b/gst/mpegtsdemux/tsdemux.c
+@@ -4050,11 +4050,25 @@ gst_ts_demux_push (MpegTSBase * base, MpegTSPacketizerPacket * packet,
+   TSDemuxStream *stream = NULL;
+   GstFlowReturn res = GST_FLOW_OK;
+ 
+-  if (G_LIKELY (packet->payload && demux->program)) {
++  if (G_LIKELY (demux->program)) {
+     stream = (TSDemuxStream *) demux->program->streams[packet->pid];
+ 
+     if (stream) {
+-      res = gst_ts_demux_handle_packet (demux, stream, packet, section);
++      if (G_LIKELY (packet->payload)) {
++        res = gst_ts_demux_handle_packet (demux, stream, packet, section);
++      } else if (FLAGS_HAS_PAYLOAD (packet->scram_afc_cc)) {
++        guint8 cc = FLAGS_CONTINUITY_COUNTER (packet->scram_afc_cc);
++
++        /* Zero-length payload (afc=3, adaptation_field_length=183): no bytes
++         * to queue, but advance continuity_counter when it steps forward so
++         * muxers like YouTube HLS do not trigger a false continuity mismatch
++         * at the next segment's IDR keyframe. Non-incrementing payloaders
++         * leave continuity_counter untouched, and real gaps still mismatch. */
++        if (stream->continuity_counter != CONTINUITY_UNSET
++            && ((stream->continuity_counter + 1) % 16) == cc) {
++          stream->continuity_counter = cc;
++        }
++      }
+     }
+   }
+   return res;
